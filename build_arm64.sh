@@ -1,0 +1,595 @@
+#!/bin/zsh
+#
+# build_arm64.sh - Compile static FFmpeg for Apple Silicon (arm64)
+#
+# Usage: ./build_arm64.sh [--use-hardcoded]
+#
+
+# Fail fast
+set -o errexit
+set -o pipefail
+set -o nounset
+
+# Track success
+SUCCESS=false
+
+# Root directory of this repository
+REPO_DIR=$(pwd)
+SRC_CACHE="${REPO_DIR}/src_cache"
+BIN_OUT="${REPO_DIR}/bin/arm64"
+
+# Create directories
+mkdir -p "${SRC_CACHE}"
+mkdir -p "${BIN_OUT}"
+
+# Eject Ramdisk if already exists
+cleanup_ramdisk() {
+  if df | grep -q "/Volumes/tempdisk"; then
+    echo "⏏ Ejecting existing Ramdisk..."
+    diskutil eject "/Volumes/tempdisk" || true
+    sleep 1
+  fi
+}
+
+cleanup_exit() {
+  if [ "$SUCCESS" = "true" ]; then
+    echo "🎉 Build finished successfully!"
+  else
+    echo "❌ Build failed. Check the error above."
+  fi
+}
+trap cleanup_exit EXIT
+
+# Check flags
+USE_HARDCODED=false
+if [[ "${1:-}" == "--use-hardcoded" ]]; then
+  USE_HARDCODED=true
+  echo "⚠️ Using exact hardcoded versions from instructions."
+else
+  echo "🚀 Using latest stable/tested versions of dependencies (default)."
+fi
+
+# Define versions based on configuration
+if [ "$USE_HARDCODED" = "true" ]; then
+  # Version list from instructions
+  NASM_VER="2.16.01"
+  PKGCONFIG_VER="0.29.2"
+  XZ_VER="5.6.2" # Default to stable release since not specified
+  ZLIB_VER="1.2.13"
+  CMAKE_VER="3.25.1"
+  LIBXML2_VER="2.10.3"
+  EXPAT_VER="2.4.8"
+  GETTEXT_VER="0.21.1"
+  LIBPNG_VER="1.6.37"
+  ENCA_VER="1.19"
+  FRIBIDI_VER="1.0.12"
+  FREETYPE_VER="2.12.1"
+  FONTCONFIG_VER="2.14.2"
+  HARFBUZZ_VER="6.0.0"
+  SDL_VER="2.26.2"
+  LIBASS_VER="0.17.0"
+  OPUS_VER="1.3.1"
+  LIBOGG_VER="1.3.5"
+  LIBVORBIS_VER="1.3.7"
+  THEORA_VER="1.1.1"
+  SNAPPY_VER="1.1.8" # Version matching the directory name
+  OPENJPEG_VER="2.5.0"
+  WEBP_VER="1.1.0"
+  ZIMG_VER="3.0.2"
+  KVAZAAR_VER="2.2.0"
+  
+  # Git tags
+  LAME_TAG="master"
+  X264_TAG="stable"
+  X265_TAG="3.5"
+  VPX_TAG="v1.12.0"
+  VIDSTAB_TAG="v1.1.1"
+  AOM_TAG="v3.5.0"
+  SVTAV1_TAG="v1.4.1"
+  UDFREAD_TAG="v1.1.2"
+  BLURAY_TAG="1.3.4"
+else
+  # Latest stable versions
+  NASM_VER="2.16.03"
+  PKGCONFIG_VER="0.29.2"
+  XZ_VER="5.6.2"
+  ZLIB_VER="1.3.1"
+  CMAKE_VER="3.29.6"
+  LIBXML2_VER="2.12.7"
+  EXPAT_VER="2.6.2"
+  GETTEXT_VER="0.22.5"
+  LIBPNG_VER="1.6.43"
+  ENCA_VER="1.19"
+  FRIBIDI_VER="1.0.14"
+  FREETYPE_VER="2.13.2"
+  FONTCONFIG_VER="2.15.0"
+  HARFBUZZ_VER="8.5.0"
+  SDL_VER="2.30.3"
+  LIBASS_VER="0.17.1"
+  OPUS_VER="1.5.2"
+  LIBOGG_VER="1.3.5"
+  LIBVORBIS_VER="1.3.7"
+  THEORA_VER="1.1.1"
+  SNAPPY_VER="1.2.1"
+  OPENJPEG_VER="2.5.2"
+  WEBP_VER="1.4.0"
+  ZIMG_VER="3.0.5"
+  KVAZAAR_VER="2.3.1"
+
+  # Git tags
+  LAME_TAG="master"
+  X264_TAG="stable"
+  X265_TAG="3.6"
+  VPX_TAG="v1.14.1"
+  VIDSTAB_TAG="v1.1.1"
+  AOM_TAG="v3.9.1"
+  SVTAV1_TAG="v2.1.0"
+  UDFREAD_TAG="v1.3.0"
+  BLURAY_TAG="1.3.4"
+fi
+
+# Clean up existing Ramdisk first
+cleanup_ramdisk
+
+echo "♻️ Creating Ramdisk (35.8 GB)..."
+DISK_ID=$(hdid -nomount ram://70000000)
+newfs_hfs -v tempdisk ${DISK_ID}
+diskutil mount ${DISK_ID}
+sleep 1
+
+SOURCE="/Volumes/tempdisk/sw"
+COMPILED="/Volumes/tempdisk/compile"
+mkdir -p "${SOURCE}"
+mkdir -p "${COMPILED}"
+
+# Strict environment isolation
+# Keep base tools (git, curl, autoconf, automake, libtool, make) in PATH, but at the end.
+# We append /usr/bin, /bin, /usr/sbin, /sbin and Homebrew's bin path at the end of PATH
+# so compile-time dependencies (like autoconf) are found, but prioritize local Ramdisk sw/bin.
+BREW_PREFIX=$(brew --prefix 2>/dev/null || echo "/opt/homebrew")
+export PATH="${SOURCE}/bin:/usr/bin:/bin:/usr/sbin:/sbin:${BREW_PREFIX}/bin"
+export CC=clang
+export PKG_CONFIG_PATH="${SOURCE}/lib/pkgconfig"
+
+# Reset build flags to avoid polluting builds
+unset CFLAGS
+unset LDFLAGS
+unset CPPFLAGS
+
+# Determine number of CPU cores for make jobs
+JOBS=$(sysctl -n hw.ncpu)
+echo "🚀 Using up to ${JOBS} compile threads."
+
+# Helper functions for preparing sources
+# prepare_tarball <name> <version> <url> <target_folder_name>
+prepare_tarball() {
+  local name=$1
+  local ver=$2
+  local url=$3
+  local target_folder=$4
+  local archive_name=$(basename "${url}")
+
+  echo "📥 Preparing ${name} ${ver}..."
+  if [ ! -f "${SRC_CACHE}/${archive_name}" ]; then
+    echo "Downloading ${url}..."
+    curl -L -o "${SRC_CACHE}/${archive_name}" "${url}"
+  fi
+
+  echo "Extracting ${archive_name} to Ramdisk..."
+  tar -xf "${SRC_CACHE}/${archive_name}" -C "${COMPILED}"
+  
+  # Determine actual extracted directory name
+  # Most tarballs extract to name-version or similar
+  local extracted_dir=""
+  if [[ "${archive_name}" == *.tar.gz ]]; then
+    extracted_dir=$(tar -tf "${SRC_CACHE}/${archive_name}" | head -n 1 | cut -f 1 -d "/")
+  elif [[ "${archive_name}" == *.tar.xz ]]; then
+    extracted_dir=$(tar -tf "${SRC_CACHE}/${archive_name}" | head -n 1 | cut -f 1 -d "/")
+  elif [[ "${archive_name}" == *.tar.bz2 ]]; then
+    extracted_dir=$(tar -tf "${SRC_CACHE}/${archive_name}" | head -n 1 | cut -f 1 -d "/")
+  fi
+
+  # Rename to target_folder if specified and different
+  if [ -n "${target_folder}" ] && [ "${extracted_dir}" != "${target_folder}" ]; then
+    mv "${COMPILED}/${extracted_dir}" "${COMPILED}/${target_folder}"
+  fi
+}
+
+# prepare_git <name> <tag> <url> <target_folder_name>
+prepare_git() {
+  local name=$1
+  local tag=$2
+  local url=$3
+  local target_folder=$4
+
+  echo "📥 Preparing ${name} (git branch/tag: ${tag})..."
+  if [ ! -d "${SRC_CACHE}/${name}" ]; then
+    echo "Cloning ${url}..."
+    git clone "${url}" "${SRC_CACHE}/${name}"
+  fi
+
+  echo "Updating and checking out tag ${tag}..."
+  (cd "${SRC_CACHE}/${name}" && git fetch --all --tags && git checkout "${tag}")
+
+  echo "Copying ${name} to Ramdisk..."
+  # Clean old target on Ramdisk if any
+  rm -rf "${COMPILED}/${target_folder}"
+  cp -R "${SRC_CACHE}/${name}" "${COMPILED}/${target_folder}"
+}
+
+# --- DEPENDENCY PIPELINE ---
+
+# 1. NASM
+prepare_tarball "nasm" "${NASM_VER}" "https://www.nasm.us/pub/nasm/releasebuilds/${NASM_VER}/nasm-${NASM_VER}.tar.gz" "nasm-${NASM_VER}"
+echo "♻️ Start compiling NASM"
+cd "${COMPILED}/nasm-${NASM_VER}"
+./configure --prefix="${SOURCE}"
+make -j "${JOBS}"
+make install
+
+# 2. PKGCONFIG
+prepare_tarball "pkg-config" "${PKGCONFIG_VER}" "https://pkg-config.freedesktop.org/releases/pkg-config-${PKGCONFIG_VER}.tar.gz" "pkg-config-${PKGCONFIG_VER}"
+echo "♻️ Start compiling PKG"
+cd "${COMPILED}/pkg-config-${PKGCONFIG_VER}"
+export LDFLAGS="-framework Foundation -framework Cocoa"
+./configure --prefix="${SOURCE}" --with-pc-path="${SOURCE}/lib/pkgconfig" --with-internal-glib --disable-shared --enable-static
+make -j "${JOBS}"
+make install
+unset LDFLAGS
+
+# 3. XZ
+prepare_tarball "xz" "${XZ_VER}" "https://github.com/tukaani-project/xz/releases/download/v${XZ_VER}/xz-${XZ_VER}.tar.gz" "xz"
+echo "♻️ Start compiling XZ"
+cd "${COMPILED}/xz"
+./configure --prefix="${SOURCE}" --disable-shared --enable-static --disable-docs --disable-examples
+make -j "${JOBS}"
+make install
+
+# 4. ZLIB
+prepare_tarball "zlib" "${ZLIB_VER}" "https://github.com/madler/zlib/releases/download/v${ZLIB_VER}/zlib-${ZLIB_VER}.tar.gz" "zlib-${ZLIB_VER}"
+echo "♻️ Start compiling ZLIB"
+cd "${COMPILED}/zlib-${ZLIB_VER}"
+./configure --prefix="${SOURCE}" --static
+make -j "${JOBS}"
+make install
+rm -f "${SOURCE}/lib/libz.so"*
+rm -f "${SOURCE}/lib/libz."*
+
+# 5. CMAKE
+prepare_tarball "cmake" "${CMAKE_VER}" "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VER}/cmake-${CMAKE_VER}.tar.gz" "cmake-${CMAKE_VER}"
+echo "♻️ Start compiling CMAKE"
+cd "${COMPILED}/cmake-${CMAKE_VER}"
+./configure --prefix="${SOURCE}"
+make -j "${JOBS}"
+make install
+
+# 6. LIBXML2
+# GitHub tag archive format v2.10.3 -> extracts to libxml2-2.10.3
+prepare_tarball "libxml2" "${LIBXML2_VER}" "https://github.com/GNOME/libxml2/archive/refs/tags/v${LIBXML2_VER}.tar.gz" "libxml2-v${LIBXML2_VER}"
+echo "♻️ Start compiling xml2"
+cd "${COMPILED}/libxml2-v${LIBXML2_VER}"
+./autogen.sh
+./configure --prefix="${SOURCE}" --disable-shared --enable-static --without-python
+make -j "${JOBS}"
+make install
+
+# 7. LAME
+prepare_git "lame" "${LAME_TAG}" "https://github.com/rbrito/lame.git" "lame"
+echo "♻️ Start compiling Lame"
+cd "${COMPILED}/lame"
+# Add configure options to support modern Apple Silicon
+./configure --prefix="${SOURCE}" --disable-shared --enable-static
+make -j "${JOBS}"
+make install
+
+# 8. X264
+prepare_git "x264" "${X264_TAG}" "https://code.videolan.org/videolan/x264.git" "x264"
+echo "♻️ Start compiling X264"
+cd "${COMPILED}/x264"
+./configure --prefix="${SOURCE}" --disable-shared --enable-static --enable-pic
+make -j "${JOBS}"
+make install
+make install-lib-static
+
+# 9. X265
+prepare_git "x265" "${X265_TAG}" "https://bitbucket.org/multicoreware/x265_git.git" "x265Neon"
+echo "♻️ Start compiling X265"
+rm -f "${SOURCE}/include/x265"*.h 2>/dev/null
+rm -f "${SOURCE}/lib/libx265.a" 2>/dev/null
+
+echo "♻️ X265 12bit"
+cd "${COMPILED}/x265Neon/source"
+cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=NO -DEXPORT_C_API=NO -DENABLE_CLI=OFF .
+make -j "${JOBS}"
+mv libx265.a libx265_main12.a
+make clean-generated
+rm -f CMakeCache.txt
+
+echo "♻️ X265 10bit"
+cd "${COMPILED}/x265Neon/source"
+cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DHIGH_BIT_DEPTH=ON -DMAIN10=ON -DENABLE_HDR10_PLUS=ON -DENABLE_SHARED=NO -DEXPORT_C_API=NO -DENABLE_CLI=OFF .
+make -j "${JOBS}"
+mv libx265.a libx265_main10.a
+make clean-generated
+rm -f CMakeCache.txt
+
+echo "♻️ X265 full"
+cd "${COMPILED}/x265Neon/source"
+cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DEXTRA_LIB="x265_main10.a;x265_main12.a" -DEXTRA_LINK_FLAGS=-L. -DLINKED_10BIT=ON -DLINKED_12BIT=ON -DENABLE_SHARED=OFF -DENABLE_CLI=OFF .
+make clean
+make -j "${JOBS}"
+mv libx265.a libx265_main.a
+libtool -static -o libx265.a libx265_main.a libx265_main10.a libx265_main12.a 2>/dev/null
+make install
+
+# 10. VPX
+prepare_git "libvpx" "${VPX_TAG}" "https://chromium.googlesource.com/webm/libvpx.git" "libvpx"
+echo "♻️ Start compiling VPX"
+cd "${COMPILED}/libvpx"
+./configure --prefix="${SOURCE}" --enable-vp8 --enable-postproc --enable-vp9-postproc --enable-vp9-highbitdepth --disable-examples --disable-docs --enable-multi-res-encoding --disable-unit-tests --enable-pic --disable-shared
+make -j "${JOBS}"
+make install
+
+# 11. EXPAT
+# For GitHub releases, url has R_2_6_2/expat-2.6.2.tar.gz
+EXPAT_UNDER_VER="${EXPAT_VER//./_}"
+prepare_tarball "expat" "${EXPAT_VER}" "https://github.com/libexpat/libexpat/releases/download/R_${EXPAT_UNDER_VER}/expat-${EXPAT_VER}.tar.gz" "expat-${EXPAT_VER}"
+echo "♻️ Start compiling EXPAT"
+cd "${COMPILED}/expat-${EXPAT_VER}"
+./configure --prefix="${SOURCE}" --disable-shared --enable-static
+make -j "${JOBS}"
+make install
+
+# 12. GETTEXT
+prepare_tarball "gettext" "${GETTEXT_VER}" "https://ftp.gnu.org/pub/gnu/gettext/gettext-${GETTEXT_VER}.tar.gz" "gettext-${GETTEXT_VER}"
+echo "♻️ Start compiling Gettext"
+cd "${COMPILED}/gettext-${GETTEXT_VER}"
+./configure --prefix="${SOURCE}" --disable-dependency-tracking --disable-silent-rules --disable-debug --with-included-gettext --with-included-glib \
+--with-included-libcroco --with-included-libunistring --with-included-libxml --with-emacs --disable-java --disable-native-java --disable-csharp \
+--disable-shared --enable-static --without-git --without-cvs --disable-docs --disable-examples
+make -j "${JOBS}"
+make install
+
+# 13. LIBPNG
+prepare_tarball "libpng" "${LIBPNG_VER}" "https://downloads.sourceforge.net/project/libpng/libpng16/${LIBPNG_VER}/libpng-${LIBPNG_VER}.tar.gz" "libpng-${LIBPNG_VER}"
+echo "♻️ Start compiling LIBPNG"
+cd "${COMPILED}/libpng-${LIBPNG_VER}"
+./configure --prefix="${SOURCE}" --disable-dependency-tracking --disable-silent-rules --enable-static --disable-shared
+make -j "${JOBS}"
+make install
+
+# 14. ENCA
+# GitHub tags extract to enca-1.19
+prepare_tarball "enca" "${ENCA_VER}" "https://github.com/nijel/enca/archive/refs/tags/${ENCA_VER}.tar.gz" "enca-${ENCA_VER}"
+echo "♻️ Start compiling ENCA"
+cd "${COMPILED}/enca-${ENCA_VER}"
+./configure --prefix="${SOURCE}" --disable-shared --enable-static
+make -j "${JOBS}"
+make install
+
+# 15. FRIBIDI
+prepare_tarball "fribidi" "${FRIBIDI_VER}" "https://github.com/fribidi/fribidi/releases/download/v${FRIBIDI_VER}/fribidi-${FRIBIDI_VER}.tar.gz" "fribidi-${FRIBIDI_VER}"
+echo "♻️ Start compiling FRIBIDI"
+cd "${COMPILED}/fribidi-${FRIBIDI_VER}"
+./configure --prefix="${SOURCE}" --disable-shared --enable-static --disable-silent-rules --disable-debug --disable-dependency-tracking
+make -j "${JOBS}"
+make install
+
+# 16. FREETYPE
+prepare_tarball "freetype" "${FREETYPE_VER}" "https://download.savannah.gnu.org/releases/freetype/freetype-${FREETYPE_VER}.tar.gz" "freetype-${FREETYPE_VER}"
+echo "♻️ Start compiling FREETYPE"
+cd "${COMPILED}/freetype-${FREETYPE_VER}"
+./configure --prefix="${SOURCE}" --disable-shared --enable-static --enable-freetype-config
+make -j "${JOBS}"
+make install
+
+# 17. FONTCONFIG
+prepare_tarball "fontconfig" "${FONTCONFIG_VER}" "https://www.freedesktop.org/software/fontconfig/release/fontconfig-${FONTCONFIG_VER}.tar.gz" "fontconfig-${FONTCONFIG_VER}"
+echo "♻️ Start compiling FONTCONFIG"
+cd "${COMPILED}/fontconfig-${FONTCONFIG_VER}"
+./configure --prefix="${SOURCE}" --enable-iconv --disable-libxml2 --disable-dependency-tracking --disable-silent-rules --disable-shared --enable-static
+make -j "${JOBS}"
+make install
+
+# 18. HARFBUZZ
+prepare_tarball "harfbuzz" "${HARFBUZZ_VER}" "https://github.com/harfbuzz/harfbuzz/releases/download/${HARFBUZZ_VER}/harfbuzz-${HARFBUZZ_VER}.tar.xz" "harfbuzz-${HARFBUZZ_VER}"
+echo "♻️ Start compiling harfbuzz"
+cd "${COMPILED}/harfbuzz-${HARFBUZZ_VER}"
+./configure --prefix="${SOURCE}" --disable-shared --enable-static
+make -j "${JOBS}"
+make install
+
+# 19. SDL2
+prepare_tarball "SDL2" "${SDL_VER}" "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VER}/SDL2-${SDL_VER}.tar.gz" "SDL2-${SDL_VER}"
+echo "♻️ Start compiling SDL"
+cd "${COMPILED}/SDL2-${SDL_VER}"
+./autogen.sh
+./configure --prefix="${SOURCE}" --disable-shared --enable-static --without-x --enable-hidapi
+make -j "${JOBS}"
+make install
+
+# 20. LIBASS
+prepare_tarball "libass" "${LIBASS_VER}" "https://github.com/libass/libass/releases/download/${LIBASS_VER}/libass-${LIBASS_VER}.tar.xz" "libass-${LIBASS_VER}"
+echo "♻️ Start compiling LIBASS"
+cd "${COMPILED}/libass-${LIBASS_VER}"
+./configure --prefix="${SOURCE}" --disable-fontconfig --disable-shared --enable-static
+make -j "${JOBS}"
+make install
+
+# 21. OPUS
+prepare_tarball "opus" "${OPUS_VER}" "https://github.com/xiph/opus/releases/download/v${OPUS_VER}/opus-${OPUS_VER}.tar.gz" "opus-${OPUS_VER}"
+echo "♻️ Start compiling OPUS"
+cd "${COMPILED}/opus-${OPUS_VER}"
+./configure --prefix="${SOURCE}" --disable-shared --enable-static
+make -j "${JOBS}"
+make install
+
+# 22. LIBOGG
+prepare_tarball "libogg" "${LIBOGG_VER}" "https://downloads.xiph.org/releases/ogg/libogg-${LIBOGG_VER}.tar.gz" "libogg-${LIBOGG_VER}"
+cd "${COMPILED}/libogg-${LIBOGG_VER}"
+./configure --prefix="${SOURCE}" --disable-shared --enable-static --disable-dependency-tracking
+make -j "${JOBS}"
+make install
+
+# 23. LIBVORBIS
+prepare_tarball "libvorbis" "${LIBVORBIS_VER}" "https://downloads.xiph.org/releases/vorbis/libvorbis-${LIBVORBIS_VER}.tar.gz" "libvorbis-${LIBVORBIS_VER}"
+cd "${COMPILED}/libvorbis-${LIBVORBIS_VER}"
+./configure --prefix="${SOURCE}" --with-ogg-libraries="${SOURCE}/lib" --with-ogg-includes="${SOURCE}/include/" --enable-static --disable-shared
+make -j "${JOBS}"
+make install
+
+# 24. THEORA
+prepare_tarball "libtheora" "${THEORA_VER}" "https://downloads.xiph.org/releases/theora/libtheora-${THEORA_VER}.tar.bz2" "libtheora-${THEORA_VER}"
+cd "${COMPILED}/libtheora-${THEORA_VER}"
+./configure --prefix="${SOURCE}" --disable-asm --with-ogg-libraries="${SOURCE}/lib" --with-ogg-includes="${SOURCE}/include/" --with-vorbis-libraries="${SOURCE}/lib" --with-vorbis-includes="${SOURCE}/include/" --enable-static --disable-shared
+make -j "${JOBS}"
+make install
+
+# 25. VIDSTAB
+prepare_git "vid.stab" "${VIDSTAB_TAG}" "https://github.com/georgmartius/vid.stab.git" "vidstab-master"
+echo "♻️ Start compiling Vid-stab"
+cd "${COMPILED}/vidstab-master"
+cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DLIBTYPE=STATIC -DBUILD_SHARED_LIBS=OFF -DUSE_OMP=OFF -DENABLE_SHARED=off .
+make -j "${JOBS}"
+make install
+
+# 26. SNAPPY
+prepare_tarball "snappy" "${SNAPPY_VER}" "https://github.com/google/snappy/archive/refs/tags/${SNAPPY_VER}.tar.gz" "snappy"
+cd "${COMPILED}/snappy"
+cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DENABLE_SHARED=OFF -DENABLE_CLI=OFF .
+make -j "${JOBS}"
+make install
+
+# 27. OpenJPEG
+prepare_tarball "openjpeg" "${OPENJPEG_VER}" "https://github.com/uclouvain/openjpeg/archive/refs/tags/v${OPENJPEG_VER}.tar.gz" "openjpeg-${OPENJPEG_VER}"
+echo "♻️ Start compiling OpenJPEG"
+cd "${COMPILED}/openjpeg-${OPENJPEG_VER}"
+cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DENABLE_C_DEPS=ON -DLIBTYPE=STATIC -DENABLE_SHARED=OFF -DENABLE_STATIC=ON .
+make -j "${JOBS}"
+make install
+rm -f "${SOURCE}/lib/libopenjp2.2."*.dy*
+rm -f "${SOURCE}/lib/libopenjp2.dy"*
+rm -f "${SOURCE}/lib/libopenjp2.7.dy"*
+
+# 28. AOM
+prepare_git "aom" "${AOM_TAG}" "https://aomedia.googlesource.com/aom.git" "aom"
+echo "♻️ Start compiling AOM"
+cd "${COMPILED}/aom"
+rm -rf aom_build && mkdir aom_build && cd aom_build
+cmake "${COMPILED}/aom" -DENABLE_TESTS=0 -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DLIBTYPE=STATIC -DAOM_TARGET_CPU=ARM64 -DCONFIG_RUNTIME_CPU_DETECT=0
+make -j "${JOBS}"
+make install
+
+# 29. WEBP
+prepare_tarball "libwebp" "${WEBP_VER}" "https://downloads.webmproject.org/releases/webp/libwebp-${WEBP_VER}.tar.gz" "libwebp-${WEBP_VER}"
+echo "♻️ Start compiling WEBP"
+cd "${COMPILED}/libwebp-${WEBP_VER}"
+cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DENABLE_C_DEPS=ON -DLIBTYPE=STATIC -DENABLE_SHARED=OFF -DENABLE_STATIC=ON .
+make -j "${JOBS}"
+make install
+
+# 30. ZIMG
+prepare_tarball "zimg" "${ZIMG_VER}" "https://github.com/sekrit-twc/zimg/archive/refs/tags/release-${ZIMG_VER}.tar.gz" "zimg-release-${ZIMG_VER}"
+echo "♻️ compile zimg"
+cd "${COMPILED}/zimg-release-${ZIMG_VER}"
+./autogen.sh
+./configure --prefix="${SOURCE}" --disable-shared --enable-static
+make -j "${JOBS}"
+make install
+
+# 31. SVT-AV1
+prepare_git "SVT-AV1" "${SVTAV1_TAG}" "https://github.com/AOMediaCodec/SVT-AV1.git" "SVT-AV1-master"
+echo "♻️ Start compiling SVT-AV1"
+cd "${COMPILED}/SVT-AV1-master"
+cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DCMAKE_BUILD_TYPE=Release -DBUILD_DEC=OFF -DBUILD_SHARED_LIBS=OFF -DLIBTYPE=STATIC -DENABLE_SHARED=OFF -DENABLE_STATIC=ON .
+make -j "${JOBS}"
+make install
+
+# 32. KVAZAAR
+prepare_tarball "kvazaar" "${KVAZAAR_VER}" "https://github.com/ultravideo/kvazaar/archive/refs/tags/v${KVAZAAR_VER}.tar.gz" "kvazaar-${KVAZAAR_VER}"
+echo "♻️ Start compiling KVAZAAR"
+cd "${COMPILED}/kvazaar-${KVAZAAR_VER}"
+./autogen.sh || true # Some archives require autogen.sh, others just configure
+./configure --prefix="${SOURCE}" --disable-shared --enable-static
+make -j "${JOBS}"
+make install
+
+# 33. libudfread
+prepare_git "libudfread" "${UDFREAD_TAG}" "https://code.videolan.org/videolan/libudfread.git" "libudfread"
+echo "♻️ Start compiling libudfread"
+cd "${COMPILED}/libudfread"
+./bootstrap
+./configure --prefix="${SOURCE}" --disable-shared --enable-static
+make -j "${JOBS}"
+make install
+
+# 34. libbluray
+prepare_git "libbluray" "${BLURAY_TAG}" "https://code.videolan.org/videolan/libbluray.git" "libbluray"
+echo "♻️ Start compiling libbluray"
+cd "${COMPILED}/libbluray"
+./bootstrap
+./configure --prefix="${SOURCE}" --disable-shared --enable-static --disable-dependency-tracking --disable-silent-rules --without-libxml2 --without-freetype --disable-doxygen-doc --disable-bdjava-jar
+make -j "${JOBS}"
+make install
+
+# --- FFMPEG COMPILATION ---
+echo "♻️ Start compiling FFMPEG"
+
+# Copy local FFmpeg source to Ramdisk
+rm -rf "${COMPILED}/ffmpeg"
+echo "Copying local ffmpeg_src to Ramdisk compile folder..."
+cp -R "${REPO_DIR}/ffmpeg_src" "${COMPILED}/ffmpeg"
+
+cd "${COMPILED}/ffmpeg"
+
+export LDFLAGS="-L${SOURCE}/lib"
+export CFLAGS="-I${SOURCE}/include"
+export LDFLAGS="$LDFLAGS -framework VideoToolbox"
+
+./configure \
+  --prefix="${SOURCE}" \
+  --extra-cflags="-fno-stack-check" \
+  --arch=arm64 \
+  --cc=/usr/bin/clang \
+  --enable-gpl \
+  --enable-libbluray \
+  --enable-libopenjpeg \
+  --enable-libopus \
+  --enable-libmp3lame \
+  --enable-libx264 \
+  --enable-libx265 \
+  --enable-libvpx \
+  --enable-libwebp \
+  --enable-libass \
+  --enable-libfreetype \
+  --enable-fontconfig \
+  --enable-libtheora \
+  --enable-libvorbis \
+  --enable-libsnappy \
+  --enable-libaom \
+  --enable-libvidstab \
+  --enable-libzimg \
+  --enable-libsvtav1 \
+  --enable-libkvazaar \
+  --enable-libharfbuzz \
+  --pkg-config-flags=--static \
+  --enable-ffplay \
+  --enable-postproc \
+  --enable-neon \
+  --enable-runtime-cpudetect \
+  --disable-indev=qtkit \
+  --disable-indev=x11grab_xcb
+
+make -j "${JOBS}"
+make install
+
+# Save compiled binaries back to host repository before ejecting
+echo "💾 Saving compiled binaries to ${BIN_OUT}..."
+mkdir -p "${BIN_OUT}"
+cp "${SOURCE}/bin/ffmpeg" "${BIN_OUT}/ffmpeg"
+cp "${SOURCE}/bin/ffprobe" "${BIN_OUT}/ffprobe"
+cp "${SOURCE}/bin/ffplay" "${BIN_OUT}/ffplay"
+
+# Clean up
+SUCCESS=true
+cleanup_ramdisk

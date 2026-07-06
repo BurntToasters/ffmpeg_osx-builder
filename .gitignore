@@ -57,3 +57,8 @@
 /libavfilter/vulkan/*.c
 /.*/
 !/.forgejo/
+
+# FFmpeg build script ignore rules
+/src_cache/
+/bin/
+/ffmpeg_src/
