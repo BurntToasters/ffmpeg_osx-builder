@@ -162,6 +162,15 @@ refresh_config_scripts() {
   fi
 }
 
+remove_obsolete_darwin_flags() {
+  local file
+  for file in configure configure.ac; do
+    if [ -f "./${file}" ]; then
+      sed -i.bak 's/ -force_cpusubtype_ALL//g' "./${file}"
+    fi
+  done
+}
+
 # Clean up existing Ramdisk first
 cleanup_ramdisk
 
@@ -251,6 +260,8 @@ prepare_git() {
   if [ ! -d "${SRC_CACHE}/${name}" ]; then
     echo "Cloning ${url}..."
     git clone "${url}" "${SRC_CACHE}/${name}"
+  else
+    (cd "${SRC_CACHE}/${name}" && git remote set-url origin "${url}")
   fi
 
   echo "Updating and checking out tag ${tag}..."
@@ -293,7 +304,7 @@ unset LDFLAGS
 unset CFLAGS
 
 # 4. ZLIB
-prepare_tarball "zlib" "${ZLIB_VER}" "https://github.com/madler/zlib/releases/download/v${ZLIB_VER}/zlib-${ZLIB_VER}.tar.gz" "zlib-${ZLIB_VER}"
+prepare_tarball "zlib" "${ZLIB_VER}" "https://zlib.net/fossils/zlib-${ZLIB_VER}.tar.gz" "zlib-${ZLIB_VER}"
 echo "♻️ Start compiling ZLIB"
 cd "${COMPILED}/zlib-${ZLIB_VER}"
 ./configure --prefix="${SOURCE}"
@@ -397,7 +408,7 @@ make -j "${JOBS}"
 make install
 
 # 13. LIBPNG
-prepare_tarball "libpng" "${LIBPNG_VER}" "https://downloads.sourceforge.net/project/libpng/libpng16/${LIBPNG_VER}/libpng-${LIBPNG_VER}.tar.gz" "libpng"
+prepare_tarball "libpng" "${LIBPNG_VER}" "https://download.sourceforge.net/libpng/libpng-${LIBPNG_VER}.tar.gz" "libpng"
 echo "♻️ Start compiling LIBPNG"
 cd "${COMPILED}/libpng"
 ./configure --prefix="${SOURCE}" --disable-dependency-tracking --disable-silent-rules --enable-static --disable-shared
@@ -453,7 +464,7 @@ make -j "${JOBS}"
 make install
 
 # 20. OPUS
-prepare_tarball "opus" "${OPUS_VER}" "https://github.com/xiph/opus/releases/download/v${OPUS_VER}/opus-${OPUS_VER}.tar.gz" "opus-${OPUS_VER}"
+prepare_tarball "opus" "${OPUS_VER}" "https://downloads.xiph.org/releases/opus/opus-${OPUS_VER}.tar.gz" "opus-${OPUS_VER}"
 echo "♻️ Start compiling OPUS"
 cd "${COMPILED}/opus-${OPUS_VER}"
 ./configure --prefix="${SOURCE}" --disable-shared --enable-static
@@ -463,6 +474,7 @@ make install
 # 21. LIBOGG
 prepare_tarball "libogg" "${LIBOGG_VER}" "https://downloads.xiph.org/releases/ogg/libogg-${LIBOGG_VER}.tar.gz" "libogg-${LIBOGG_VER}"
 cd "${COMPILED}/libogg-${LIBOGG_VER}"
+refresh_config_scripts
 ./configure --prefix="${SOURCE}" --disable-shared --enable-static --disable-dependency-tracking
 make -j "${JOBS}"
 make install
@@ -470,6 +482,8 @@ make install
 # 22. LIBVORBIS
 prepare_tarball "libvorbis" "${LIBVORBIS_VER}" "https://downloads.xiph.org/releases/vorbis/libvorbis-${LIBVORBIS_VER}.tar.gz" "libvorbis-${LIBVORBIS_VER}"
 cd "${COMPILED}/libvorbis-${LIBVORBIS_VER}"
+refresh_config_scripts
+remove_obsolete_darwin_flags
 ./configure --prefix="${SOURCE}" --with-ogg-libraries="${SOURCE}/lib" --with-ogg-includes="${SOURCE}/include/" --enable-static --disable-shared --build=x86_64
 make -j "${JOBS}"
 make install
@@ -477,7 +491,8 @@ make install
 # 23. THEORA
 prepare_tarball "libtheora" "${THEORA_VER}" "https://downloads.xiph.org/releases/theora/libtheora-${THEORA_VER}.tar.bz2" "libtheora-${THEORA_VER}"
 cd "${COMPILED}/libtheora-${THEORA_VER}"
-./configure --prefix="${SOURCE}" --disable-asm --with-ogg-libraries="${SOURCE}/lib" --with-ogg-includes="${SOURCE}/include/" --with-vorbis-libraries="${SOURCE}/lib" --with-vorbis-includes="${SOURCE}/include/" --enable-static --disable-shared
+refresh_config_scripts
+./configure --prefix="${SOURCE}" --disable-asm --disable-examples --with-ogg-libraries="${SOURCE}/lib" --with-ogg-includes="${SOURCE}/include/" --with-vorbis-libraries="${SOURCE}/lib" --with-vorbis-includes="${SOURCE}/include/" --enable-static --disable-shared
 make -j "${JOBS}"
 make install
 
@@ -492,7 +507,7 @@ make install
 # 25. SNAPPY
 prepare_tarball "snappy" "${SNAPPY_VER}" "https://github.com/google/snappy/archive/refs/tags/${SNAPPY_VER}.tar.gz" "snappy118"
 cd "${COMPILED}/snappy118"
-cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DENABLE_C_DEPS=ON -DENABLE_SHARED=OFF -DENABLE_STATIC=ON .
+cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DENABLE_C_DEPS=ON -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DSNAPPY_BUILD_TESTS=OFF -DSNAPPY_BUILD_BENCHMARKS=OFF .
 make -j "${JOBS}"
 make install
 
@@ -517,7 +532,7 @@ make -j "${JOBS}"
 make install
 
 # 28. WEBP
-prepare_tarball "libwebp" "${WEBP_VER}" "https://downloads.webmproject.org/releases/webp/libwebp-${WEBP_VER}.tar.gz" "libwebp-${WEBP_VER}"
+prepare_tarball "libwebp" "${WEBP_VER}" "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-${WEBP_VER}.tar.gz" "libwebp-${WEBP_VER}"
 echo "♻️ Start compiling WEBP"
 cd "${COMPILED}/libwebp-${WEBP_VER}"
 cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DENABLE_C_DEPS=ON -DLIBTYPE=STATIC -DENABLE_SHARED=OFF -DENABLE_STATIC=ON .
@@ -534,7 +549,7 @@ make -j "${JOBS}"
 make install
 
 # 30. SVT-AV1
-prepare_git "SVT-AV1" "${SVTAV1_TAG}" "https://github.com/AOMediaCodec/SVT-AV1.git" "SVT-AV1-master"
+prepare_git "SVT-AV1" "${SVTAV1_TAG}" "https://gitlab.com/AOMediaCodec/SVT-AV1.git" "SVT-AV1-master"
 echo "♻️ Start compiling SVT-AV1"
 cd "${COMPILED}/SVT-AV1-master"
 cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DCMAKE_BUILD_TYPE=Release -DBUILD_DEC=OFF -DBUILD_SHARED_LIBS=OFF -DLIBTYPE=STATIC -DENABLE_SHARED=OFF -DENABLE_STATIC=ON .
@@ -582,7 +597,6 @@ export LDFLAGS="$LDFLAGS -lass -lfontconfig -lexpat -lenca -lfribidi -lfreetype 
   --enable-libharfbuzz \
   --pkg-config-flags=--static \
   --disable-ffplay \
-  --enable-postproc \
   --enable-runtime-cpudetect \
   --disable-indev=qtkit \
   --disable-indev=x11grab_xcb
