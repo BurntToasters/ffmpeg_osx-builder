@@ -41,6 +41,12 @@ To build using the **original hardcoded versions** from the instructions:
 ./build_x86_64.sh --use-hardcoded
 ```
 
+### 🧹 Cleaning/Resetting the Repository
+To remove the downloaded source cache (`./src_cache`), the compiled binaries directory (`./bin`), and unmount/eject the build Ramdisk, run:
+```bash
+./reset.sh
+```
+
 ---
 
 ## How It Works

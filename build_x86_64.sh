@@ -9,6 +9,7 @@
 set -o errexit
 set -o pipefail
 set -o nounset
+setopt nullglob
 
 # Track success
 SUCCESS=false
@@ -124,7 +125,7 @@ fi
 cleanup_ramdisk
 
 echo "♻️ Creating Ramdisk (33.9 GB)..."
-DISK_ID=$(hdid -nomount ram://66214400)
+DISK_ID=$(hdid -nomount ram://66214400 | awk '{print $1}')
 newfs_hfs -v tempdisk ${DISK_ID}
 diskutil mount ${DISK_ID}
 sleep 1
@@ -231,10 +232,12 @@ prepare_tarball "pkg-config" "${PKGCONFIG_VER}" "https://pkg-config.freedesktop.
 echo "♻️ Start compiling PKG"
 cd "${COMPILED}/pkg-config-${PKGCONFIG_VER}"
 export LDFLAGS="-framework Foundation -framework Cocoa"
+export CFLAGS="-Wno-int-conversion"
 ./configure --prefix="${SOURCE}" --with-pc-path="${SOURCE}/lib/pkgconfig" --with-internal-glib --disable-shared --enable-static
 make -j "${JOBS}"
 make install
 unset LDFLAGS
+unset CFLAGS
 
 # 4. ZLIB
 prepare_tarball "zlib" "${ZLIB_VER}" "https://github.com/madler/zlib/releases/download/v${ZLIB_VER}/zlib-${ZLIB_VER}.tar.gz" "zlib-${ZLIB_VER}"
@@ -244,13 +247,14 @@ cd "${COMPILED}/zlib-${ZLIB_VER}"
 make -j "${JOBS}"
 make install
 rm -f "${SOURCE}/lib/libz.so"*
-rm -f "${SOURCE}/lib/libz."*
+rm -f "${SOURCE}/lib/libz."*.dylib
 
 # 5. CMAKE
 prepare_tarball "cmake" "${CMAKE_VER}" "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VER}/cmake-${CMAKE_VER}.tar.gz" "cmake-${CMAKE_VER}"
 echo "♻️ Start compiling CMAKE"
 cd "${COMPILED}/cmake-${CMAKE_VER}"
-./configure --prefix="${SOURCE}" --system-zlib
+sed -i.bak 's/defined(TARGET_OS_MAC)/0/g' Utilities/cmzlib/zutil.h
+./configure --prefix="${SOURCE}"
 make -j "${JOBS}"
 make install
 
