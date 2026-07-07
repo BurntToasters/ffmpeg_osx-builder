@@ -204,15 +204,44 @@ mkdir -p "${COMPILED}"
 # Strict environment isolation
 # Keep base tools (git, curl, autoconf, automake, libtool, make) in PATH, but at the end.
 # We append /usr/bin, /bin, /usr/sbin, /sbin and Homebrew's bin path at the end of PATH
-# so compile-time dependencies (like autoconf) are found, but prioritize local Ramdisk sw/bin.
+# so compile-time tools are found, but prioritize local Ramdisk sw/bin.
 export PATH="${SOURCE}/bin:/usr/bin:/bin:/usr/sbin:/sbin:${BREW_PREFIX}/bin"
-export CC=clang
-export PKG_CONFIG_PATH="${SOURCE}/lib/pkgconfig"
+TARGET_ARCH="x86_64"
+TARGET_TRIPLE="x86_64-apple-darwin"
+TARGET_CFLAGS="-arch ${TARGET_ARCH}"
+TARGET_CPPFLAGS="-arch ${TARGET_ARCH} -I${SOURCE}/include"
+TARGET_CXXFLAGS="-arch ${TARGET_ARCH}"
+TARGET_LDFLAGS="-arch ${TARGET_ARCH} -L${SOURCE}/lib"
 
-# Reset build flags to avoid polluting builds
-unset CFLAGS
-unset LDFLAGS
-unset CPPFLAGS
+export CC="/usr/bin/clang -arch ${TARGET_ARCH}"
+export CXX="/usr/bin/clang++ -arch ${TARGET_ARCH}"
+export OBJC="/usr/bin/clang -arch ${TARGET_ARCH}"
+export AR=/usr/bin/ar
+export RANLIB=/usr/bin/ranlib
+export STRIP=/usr/bin/strip
+export NM=/usr/bin/nm
+export PKG_CONFIG_PATH="${SOURCE}/lib/pkgconfig"
+export PKG_CONFIG_LIBDIR="${SOURCE}/lib/pkgconfig:${SOURCE}/share/pkgconfig"
+
+reset_build_flags() {
+  export CFLAGS="${TARGET_CFLAGS}"
+  export CPPFLAGS="${TARGET_CPPFLAGS}"
+  export CXXFLAGS="${TARGET_CXXFLAGS}"
+  export LDFLAGS="${TARGET_LDFLAGS}"
+}
+
+CMAKE_X86_ARGS=(
+  -DCMAKE_OSX_ARCHITECTURES="${TARGET_ARCH}"
+  -DCMAKE_C_COMPILER=/usr/bin/clang
+  -DCMAKE_CXX_COMPILER=/usr/bin/clang++
+  -DCMAKE_C_FLAGS="${TARGET_CFLAGS}"
+  -DCMAKE_CXX_FLAGS="${TARGET_CXXFLAGS}"
+  -DCMAKE_EXE_LINKER_FLAGS="${TARGET_LDFLAGS}"
+  -DCMAKE_SHARED_LINKER_FLAGS="${TARGET_LDFLAGS}"
+  -DCMAKE_MODULE_LINKER_FLAGS="${TARGET_LDFLAGS}"
+)
+
+reset_build_flags
 
 # Determine number of CPU cores for make jobs
 JOBS=$(sysctl -n hw.ncpu)
@@ -309,13 +338,12 @@ make install
 prepare_tarball "pkg-config" "${PKGCONFIG_VER}" "https://pkg-config.freedesktop.org/releases/pkg-config-${PKGCONFIG_VER}.tar.gz" "pkg-config-${PKGCONFIG_VER}"
 echo "♻️ Start compiling PKG"
 cd "${COMPILED}/pkg-config-${PKGCONFIG_VER}"
-export LDFLAGS="-framework Foundation -framework Cocoa"
-export CFLAGS="-Wno-int-conversion"
+export LDFLAGS="${TARGET_LDFLAGS} -framework Foundation -framework Cocoa"
+export CFLAGS="${TARGET_CFLAGS} -Wno-int-conversion"
 ./configure --prefix="${SOURCE}" --with-pc-path="${SOURCE}/lib/pkgconfig" --with-internal-glib --disable-shared --enable-static
 make -j "${JOBS}"
 make install
-unset LDFLAGS
-unset CFLAGS
+reset_build_flags
 
 # 4. ZLIB
 prepare_tarball "zlib" "${ZLIB_VER}" "https://zlib.net/fossils/zlib-${ZLIB_VER}.tar.gz" "zlib-${ZLIB_VER}"
@@ -362,7 +390,7 @@ rm -f "${SOURCE}/lib/libx265.a" 2>/dev/null
 
 echo "♻️ X265 12bit"
 cd "${COMPILED}/x265/source"
-cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=NO -DEXPORT_C_API=NO -DENABLE_CLI=OFF .
+cmake "${CMAKE_X86_ARGS[@]}" -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=NO -DEXPORT_C_API=NO -DENABLE_CLI=OFF .
 make -j "${JOBS}"
 mv libx265.a libx265_main12.a
 make clean-generated
@@ -370,7 +398,7 @@ rm -f CMakeCache.txt
 
 echo "♻️ X265 10bit"
 cd "${COMPILED}/x265/source"
-cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DHIGH_BIT_DEPTH=ON -DMAIN10=ON -DENABLE_SHARED=NO -DEXPORT_C_API=NO -DENABLE_CLI=OFF .
+cmake "${CMAKE_X86_ARGS[@]}" -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DHIGH_BIT_DEPTH=ON -DMAIN10=ON -DENABLE_SHARED=NO -DEXPORT_C_API=NO -DENABLE_CLI=OFF .
 make clean
 make -j "${JOBS}"
 mv libx265.a libx265_main10.a
@@ -379,7 +407,7 @@ rm -f CMakeCache.txt
 
 echo "♻️ X265 full"
 cd "${COMPILED}/x265/source"
-cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DEXTRA_LIB="x265_main10.a;x265_main12.a" -DEXTRA_LINK_FLAGS=-L. -DLINKED_10BIT=ON -DLINKED_12BIT=ON -DENABLE_SHARED=OFF -DENABLE_CLI=OFF .
+cmake "${CMAKE_X86_ARGS[@]}" -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DEXTRA_LIB="x265_main10.a;x265_main12.a" -DEXTRA_LINK_FLAGS="-arch ${TARGET_ARCH} -L." -DLINKED_10BIT=ON -DLINKED_12BIT=ON -DENABLE_SHARED=OFF -DENABLE_CLI=OFF .
 make clean
 make -j "${JOBS}"
 mv libx265.a libx265_main.a
@@ -514,14 +542,14 @@ make install
 prepare_git "vid.stab" "${VIDSTAB_TAG}" "https://github.com/georgmartius/vid.stab.git" "vidstab-master"
 echo "♻️ Start compiling Vid-stab"
 cd "${COMPILED}/vidstab-master"
-cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DLIBTYPE=STATIC -DBUILD_SHARED_LIBS=OFF -DUSE_OMP=OFF -DENABLE_SHARED=off .
+cmake "${CMAKE_X86_ARGS[@]}" -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DLIBTYPE=STATIC -DBUILD_SHARED_LIBS=OFF -DUSE_OMP=OFF -DENABLE_SHARED=off .
 make -j "${JOBS}"
 make install
 
 # 25. SNAPPY
 prepare_tarball "snappy" "${SNAPPY_VER}" "https://github.com/google/snappy/archive/refs/tags/${SNAPPY_VER}.tar.gz" "snappy118"
 cd "${COMPILED}/snappy118"
-cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DENABLE_C_DEPS=ON -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DSNAPPY_BUILD_TESTS=OFF -DSNAPPY_BUILD_BENCHMARKS=OFF .
+cmake "${CMAKE_X86_ARGS[@]}" -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DENABLE_C_DEPS=ON -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DSNAPPY_BUILD_TESTS=OFF -DSNAPPY_BUILD_BENCHMARKS=OFF .
 make -j "${JOBS}"
 make install
 
@@ -529,7 +557,7 @@ make install
 prepare_tarball "openjpeg" "${OPENJPEG_VER}" "https://github.com/uclouvain/openjpeg/archive/refs/tags/v${OPENJPEG_VER}.tar.gz" "openjpeg-${OPENJPEG_VER}"
 echo "♻️ Start compiling OpenJPEG"
 cd "${COMPILED}/openjpeg-${OPENJPEG_VER}"
-cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DENABLE_C_DEPS=ON -DLIBTYPE=STATIC -DENABLE_SHARED=OFF -DENABLE_STATIC=ON .
+cmake "${CMAKE_X86_ARGS[@]}" -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DENABLE_C_DEPS=ON -DLIBTYPE=STATIC -DENABLE_SHARED=OFF -DENABLE_STATIC=ON .
 make -j "${JOBS}"
 make install
 rm -f "${SOURCE}/lib/libopenjp2.2."*.dy*
@@ -541,7 +569,7 @@ prepare_git "aom" "${AOM_TAG}" "https://aomedia.googlesource.com/aom.git" "aom"
 echo "♻️ Start compiling AOM"
 cd "${COMPILED}/aom"
 rm -rf aom_build && mkdir aom_build && cd aom_build
-cmake "${COMPILED}/aom" -DENABLE_TESTS=0 -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DLIBTYPE=STATIC
+cmake "${COMPILED}/aom" "${CMAKE_X86_ARGS[@]}" -DENABLE_TESTS=0 -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DLIBTYPE=STATIC -DAOM_TARGET_CPU=x86_64
 make -j "${JOBS}"
 make install
 
@@ -549,7 +577,7 @@ make install
 prepare_tarball "libwebp" "${WEBP_VER}" "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-${WEBP_VER}.tar.gz" "libwebp-${WEBP_VER}"
 echo "♻️ Start compiling WEBP"
 cd "${COMPILED}/libwebp-${WEBP_VER}"
-cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DENABLE_C_DEPS=ON -DLIBTYPE=STATIC -DENABLE_SHARED=OFF -DENABLE_STATIC=ON .
+cmake "${CMAKE_X86_ARGS[@]}" -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DENABLE_C_DEPS=ON -DLIBTYPE=STATIC -DENABLE_SHARED=OFF -DENABLE_STATIC=ON .
 make -j "${JOBS}"
 make install
 
@@ -566,7 +594,7 @@ make install
 prepare_git "SVT-AV1" "${SVTAV1_TAG}" "https://gitlab.com/AOMediaCodec/SVT-AV1.git" "SVT-AV1-master"
 echo "♻️ Start compiling SVT-AV1"
 cd "${COMPILED}/SVT-AV1-master"
-cmake -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DCMAKE_BUILD_TYPE=Release -DBUILD_DEC=OFF -DBUILD_SHARED_LIBS=OFF -DLIBTYPE=STATIC -DENABLE_SHARED=OFF -DENABLE_STATIC=ON .
+cmake "${CMAKE_X86_ARGS[@]}" -DCMAKE_INSTALL_PREFIX:PATH="${SOURCE}" -DCMAKE_BUILD_TYPE=Release -DBUILD_DEC=OFF -DBUILD_SHARED_LIBS=OFF -DLIBTYPE=STATIC -DENABLE_SHARED=OFF -DENABLE_STATIC=ON .
 make -j "${JOBS}"
 make install
 
@@ -580,15 +608,20 @@ cp -R "${REPO_DIR}/ffmpeg_src" "${COMPILED}/ffmpeg"
 
 cd "${COMPILED}/ffmpeg"
 
-export LDFLAGS="-L${SOURCE}/lib"
-export CFLAGS="-I${SOURCE}/include"
-export LDFLAGS="$LDFLAGS -lass -lfontconfig -lexpat -lenca -lfribidi -lfreetype -liconv -lstdc++ -framework CoreText -framework VideoToolbox"
+export CFLAGS="${TARGET_CFLAGS} -I${SOURCE}/include"
+export CPPFLAGS="${TARGET_CPPFLAGS}"
+export CXXFLAGS="${TARGET_CXXFLAGS} -I${SOURCE}/include"
+export LDFLAGS="${TARGET_LDFLAGS}"
+FFMPEG_EXTRA_LIBS="-lass -lfontconfig -lexpat -lenca -lfribidi -lfreetype -liconv -lstdc++ -framework CoreText -framework VideoToolbox"
 
 ./configure \
   --prefix="${SOURCE}" \
-  --extra-cflags="-fno-stack-check" \
+  --target-os=darwin \
   --arch=x86_64 \
-  --cc=/usr/bin/clang \
+  --cc="${CC}" \
+  --extra-cflags="${CFLAGS} -fno-stack-check" \
+  --extra-ldflags="${LDFLAGS}" \
+  --extra-libs="${FFMPEG_EXTRA_LIBS}" \
   --enable-videotoolbox \
   --enable-fontconfig \
   --enable-gpl \

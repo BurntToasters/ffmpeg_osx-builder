@@ -62,3 +62,4 @@
 /src_cache/
 /bin/
 /ffmpeg_src/
+.DS_Store
