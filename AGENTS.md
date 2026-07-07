@@ -1,6 +1,7 @@
 # Workspace Rules - Static FFmpeg macOS Builder
 
 These rules define guidelines for AI agents editing or executing code within this workspace.
+Edits and additions are allowed to be as detailed or not as the AGENT deems necessary.
 
 ## Build and Workspace Isolation
 - **Always Use Ramdisk**: Compiling dependencies must be done entirely within the `/Volumes/tempdisk` Ramdisk workspace. Never compile directly on the host SSD/filesystem.
