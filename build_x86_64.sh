@@ -121,8 +121,51 @@ else
   SVTAV1_TAG="v2.1.0"
 fi
 
+BREW_PREFIX=$(brew --prefix 2>/dev/null || echo "/usr/local")
+
+require_autotools() {
+  local missing=()
+  local tool
+  for tool in autoconf automake aclocal; do
+    if ! PATH="/usr/bin:/bin:/usr/sbin:/sbin:${BREW_PREFIX}/bin" command -v "${tool}" >/dev/null 2>&1; then
+      missing+=("${tool}")
+    fi
+  done
+
+  if ! PATH="/usr/bin:/bin:/usr/sbin:/sbin:${BREW_PREFIX}/bin" command -v glibtoolize >/dev/null 2>&1 && \
+     ! PATH="/usr/bin:/bin:/usr/sbin:/sbin:${BREW_PREFIX}/bin" command -v libtoolize >/dev/null 2>&1; then
+    missing+=("glibtoolize/libtoolize")
+  fi
+
+  if (( ${#missing[@]} > 0 )); then
+    echo "❌ Missing build tools required by source-only dependencies: ${missing[*]}"
+    echo "   Install them first, for example: brew install autoconf automake libtool"
+    exit 1
+  fi
+}
+
+refresh_config_scripts() {
+  local automake_libdir
+  automake_libdir=$(PATH="/usr/bin:/bin:/usr/sbin:/sbin:${BREW_PREFIX}/bin" automake --print-libdir 2>/dev/null)
+
+  if [ ! -f "${automake_libdir}/config.guess" ] || [ ! -f "${automake_libdir}/config.sub" ]; then
+    echo "❌ Could not find modern config.guess/config.sub from automake."
+    echo "   Install or repair automake, for example: brew reinstall automake"
+    exit 1
+  fi
+
+  if [ -f "./config.guess" ]; then
+    cp "${automake_libdir}/config.guess" "./config.guess"
+  fi
+  if [ -f "./config.sub" ]; then
+    cp "${automake_libdir}/config.sub" "./config.sub"
+  fi
+}
+
 # Clean up existing Ramdisk first
 cleanup_ramdisk
+
+require_autotools
 
 echo "♻️ Creating Ramdisk (33.9 GB)..."
 DISK_ID=$(hdid -nomount ram://66214400 | awk '{print $1}')
@@ -139,7 +182,6 @@ mkdir -p "${COMPILED}"
 # Keep base tools (git, curl, autoconf, automake, libtool, make) in PATH, but at the end.
 # We append /usr/bin, /bin, /usr/sbin, /sbin and Homebrew's bin path at the end of PATH
 # so compile-time dependencies (like autoconf) are found, but prioritize local Ramdisk sw/bin.
-BREW_PREFIX=$(brew --prefix 2>/dev/null || echo "/usr/local")
 export PATH="${SOURCE}/bin:/usr/bin:/bin:/usr/sbin:/sbin:${BREW_PREFIX}/bin"
 export CC=clang
 export PKG_CONFIG_PATH="${SOURCE}/lib/pkgconfig"
@@ -163,9 +205,20 @@ prepare_tarball() {
   local archive_name=$(basename "${url}")
 
   echo "📥 Preparing ${name} ${ver}..."
+  if [ -f "${SRC_CACHE}/${archive_name}" ] && ! tar -tf "${SRC_CACHE}/${archive_name}" >/dev/null 2>&1; then
+    echo "Discarding invalid cached archive ${archive_name}..."
+    rm -f "${SRC_CACHE}/${archive_name}"
+  fi
+
   if [ ! -f "${SRC_CACHE}/${archive_name}" ]; then
     echo "Downloading ${url}..."
-    curl -L -o "${SRC_CACHE}/${archive_name}" "${url}"
+    curl -fL -o "${SRC_CACHE}/${archive_name}" "${url}"
+  fi
+
+  if ! tar -tf "${SRC_CACHE}/${archive_name}" >/dev/null 2>&1; then
+    echo "❌ Cached archive is invalid: ${SRC_CACHE}/${archive_name}"
+    echo "   The download did not produce a readable tar archive."
+    exit 1
   fi
 
   echo "Extracting ${archive_name} to Ramdisk..."
@@ -262,6 +315,7 @@ make install
 prepare_git "lame" "${LAME_TAG}" "https://github.com/rbrito/lame.git" "lame"
 echo "♻️ Start compiling Lame"
 cd "${COMPILED}/lame"
+refresh_config_scripts
 ./configure --prefix="${SOURCE}" --disable-shared --enable-static
 make -j "${JOBS}"
 make install
@@ -367,7 +421,7 @@ make -j "${JOBS}"
 make install
 
 # 16. FRIBIDI
-prepare_tarball "fribidi" "${FRIBIDI_VER}" "https://github.com/fribidi/fribidi/releases/download/v${FRIBIDI_VER}/fribidi-${FRIBIDI_VER}.tar.gz" "fribidi-${FRIBIDI_VER}"
+prepare_tarball "fribidi" "${FRIBIDI_VER}" "https://github.com/fribidi/fribidi/releases/download/v${FRIBIDI_VER}/fribidi-${FRIBIDI_VER}.tar.xz" "fribidi-${FRIBIDI_VER}"
 echo "♻️ Start compiling FRIBIDI"
 cd "${COMPILED}/fribidi-${FRIBIDI_VER}"
 ./configure --prefix="${SOURCE}" --disable-shared --enable-static --disable-silent-rules --disable-debug --disable-dependency-tracking

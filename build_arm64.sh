@@ -129,8 +129,51 @@ else
   BLURAY_TAG="1.3.4"
 fi
 
+BREW_PREFIX=$(brew --prefix 2>/dev/null || echo "/opt/homebrew")
+
+require_autotools() {
+  local missing=()
+  local tool
+  for tool in autoconf automake aclocal; do
+    if ! PATH="/usr/bin:/bin:/usr/sbin:/sbin:${BREW_PREFIX}/bin" command -v "${tool}" >/dev/null 2>&1; then
+      missing+=("${tool}")
+    fi
+  done
+
+  if ! PATH="/usr/bin:/bin:/usr/sbin:/sbin:${BREW_PREFIX}/bin" command -v glibtoolize >/dev/null 2>&1 && \
+     ! PATH="/usr/bin:/bin:/usr/sbin:/sbin:${BREW_PREFIX}/bin" command -v libtoolize >/dev/null 2>&1; then
+    missing+=("glibtoolize/libtoolize")
+  fi
+
+  if (( ${#missing[@]} > 0 )); then
+    echo "❌ Missing build tools required by source-only dependencies: ${missing[*]}"
+    echo "   Install them first, for example: brew install autoconf automake libtool"
+    exit 1
+  fi
+}
+
+refresh_config_scripts() {
+  local automake_libdir
+  automake_libdir=$(PATH="/usr/bin:/bin:/usr/sbin:/sbin:${BREW_PREFIX}/bin" automake --print-libdir 2>/dev/null)
+
+  if [ ! -f "${automake_libdir}/config.guess" ] || [ ! -f "${automake_libdir}/config.sub" ]; then
+    echo "❌ Could not find modern config.guess/config.sub from automake."
+    echo "   Install or repair automake, for example: brew reinstall automake"
+    exit 1
+  fi
+
+  if [ -f "./config.guess" ]; then
+    cp "${automake_libdir}/config.guess" "./config.guess"
+  fi
+  if [ -f "./config.sub" ]; then
+    cp "${automake_libdir}/config.sub" "./config.sub"
+  fi
+}
+
 # Clean up existing Ramdisk first
 cleanup_ramdisk
+
+require_autotools
 
 echo "♻️ Creating Ramdisk (35.8 GB)..."
 DISK_ID=$(hdid -nomount ram://70000000 | awk '{print $1}')
@@ -147,7 +190,6 @@ mkdir -p "${COMPILED}"
 # Keep base tools (git, curl, autoconf, automake, libtool, make) in PATH, but at the end.
 # We append /usr/bin, /bin, /usr/sbin, /sbin and Homebrew's bin path at the end of PATH
 # so compile-time dependencies (like autoconf) are found, but prioritize local Ramdisk sw/bin.
-BREW_PREFIX=$(brew --prefix 2>/dev/null || echo "/opt/homebrew")
 export PATH="${SOURCE}/bin:/usr/bin:/bin:/usr/sbin:/sbin:${BREW_PREFIX}/bin"
 export CC=clang
 export PKG_CONFIG_PATH="${SOURCE}/lib/pkgconfig"
@@ -171,9 +213,20 @@ prepare_tarball() {
   local archive_name=$(basename "${url}")
 
   echo "📥 Preparing ${name} ${ver}..."
+  if [ -f "${SRC_CACHE}/${archive_name}" ] && ! tar -tf "${SRC_CACHE}/${archive_name}" >/dev/null 2>&1; then
+    echo "Discarding invalid cached archive ${archive_name}..."
+    rm -f "${SRC_CACHE}/${archive_name}"
+  fi
+
   if [ ! -f "${SRC_CACHE}/${archive_name}" ]; then
     echo "Downloading ${url}..."
-    curl -L -o "${SRC_CACHE}/${archive_name}" "${url}"
+    curl -fL -o "${SRC_CACHE}/${archive_name}" "${url}"
+  fi
+
+  if ! tar -tf "${SRC_CACHE}/${archive_name}" >/dev/null 2>&1; then
+    echo "❌ Cached archive is invalid: ${SRC_CACHE}/${archive_name}"
+    echo "   The download did not produce a readable tar archive."
+    exit 1
   fi
 
   echo "Extracting ${archive_name} to Ramdisk..."
@@ -268,11 +321,12 @@ make -j "${JOBS}"
 make install
 
 # 6. LIBXML2
-# GitHub tag archive format v2.10.3 -> extracts to libxml2-2.10.3
-prepare_tarball "libxml2" "${LIBXML2_VER}" "https://github.com/GNOME/libxml2/archive/refs/tags/v${LIBXML2_VER}.tar.gz" "libxml2-v${LIBXML2_VER}"
+# GNOME release tarballs include generated configure scripts; GitHub tag
+# archives require host autoconf/automake and break the isolated build PATH.
+LIBXML2_SERIES="${LIBXML2_VER%.*}"
+prepare_tarball "libxml2" "${LIBXML2_VER}" "https://download.gnome.org/sources/libxml2/${LIBXML2_SERIES}/libxml2-${LIBXML2_VER}.tar.xz" "libxml2-${LIBXML2_VER}"
 echo "♻️ Start compiling xml2"
-cd "${COMPILED}/libxml2-v${LIBXML2_VER}"
-./autogen.sh
+cd "${COMPILED}/libxml2-${LIBXML2_VER}"
 ./configure --prefix="${SOURCE}" --disable-shared --enable-static --without-python
 make -j "${JOBS}"
 make install
@@ -282,6 +336,7 @@ prepare_git "lame" "${LAME_TAG}" "https://github.com/rbrito/lame.git" "lame"
 echo "♻️ Start compiling Lame"
 cd "${COMPILED}/lame"
 # Add configure options to support modern Apple Silicon
+refresh_config_scripts
 ./configure --prefix="${SOURCE}" --disable-shared --enable-static
 make -j "${JOBS}"
 make install
@@ -372,7 +427,7 @@ make -j "${JOBS}"
 make install
 
 # 15. FRIBIDI
-prepare_tarball "fribidi" "${FRIBIDI_VER}" "https://github.com/fribidi/fribidi/releases/download/v${FRIBIDI_VER}/fribidi-${FRIBIDI_VER}.tar.gz" "fribidi-${FRIBIDI_VER}"
+prepare_tarball "fribidi" "${FRIBIDI_VER}" "https://github.com/fribidi/fribidi/releases/download/v${FRIBIDI_VER}/fribidi-${FRIBIDI_VER}.tar.xz" "fribidi-${FRIBIDI_VER}"
 echo "♻️ Start compiling FRIBIDI"
 cd "${COMPILED}/fribidi-${FRIBIDI_VER}"
 ./configure --prefix="${SOURCE}" --disable-shared --enable-static --disable-silent-rules --disable-debug --disable-dependency-tracking
@@ -407,7 +462,6 @@ make install
 prepare_tarball "SDL2" "${SDL_VER}" "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VER}/SDL2-${SDL_VER}.tar.gz" "SDL2-${SDL_VER}"
 echo "♻️ Start compiling SDL"
 cd "${COMPILED}/SDL2-${SDL_VER}"
-./autogen.sh
 ./configure --prefix="${SOURCE}" --disable-shared --enable-static --without-x --enable-hidapi
 make -j "${JOBS}"
 make install
