@@ -41,6 +41,20 @@ cleanup_exit() {
 }
 trap cleanup_exit EXIT
 
+require_x86_64_shell() {
+  if [ "$(uname -m)" != "x86_64" ]; then
+    echo "❌ build_x86_64.sh must run from an x86_64 shell."
+    echo "   On Apple Silicon, install Rosetta and start a translated shell first:"
+    echo "     softwareupdate --install-rosetta --agree-to-license"
+    echo "     arch -x86_64 /bin/zsh"
+    echo "     cd ${REPO_DIR}"
+    echo "     ./build_x86_64.sh"
+    exit 1
+  fi
+}
+
+require_x86_64_shell
+
 # Check flags
 USE_HARDCODED=false
 if [[ "${1:-}" == "--use-hardcoded" ]]; then

@@ -41,6 +41,19 @@ To build using the **original hardcoded versions** from the instructions:
 ./build_x86_64.sh --use-hardcoded
 ```
 
+### 🧩 Intel Build on Apple Silicon
+On Apple Silicon, run the Intel build from a Rosetta-translated shell. Starting
+`build_x86_64.sh` from a normal arm64 shell will compile dependencies as arm64
+and fail partway through the build.
+
+```bash
+softwareupdate --install-rosetta --agree-to-license
+arch -x86_64 /bin/zsh
+cd /path/to/ffmpeg_osx-builder
+uname -m # should print x86_64
+./build_x86_64.sh
+```
+
 ### 🧹 Cleaning/Resetting the Repository
 To remove the downloaded source cache (`./src_cache`), the compiled binaries directory (`./bin`), and unmount/eject the build Ramdisk, run:
 ```bash
