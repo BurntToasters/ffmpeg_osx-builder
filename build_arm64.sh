@@ -508,7 +508,7 @@ make -j "${JOBS}"
 make install
 
 # 16. FREETYPE
-prepare_tarball "freetype" "${FREETYPE_VER}" "https://download.savannah.gnu.org/releases/freetype/freetype-${FREETYPE_VER}.tar.gz" "freetype-${FREETYPE_VER}"
+prepare_tarball "freetype" "${FREETYPE_VER}" "https://download-mirror.savannah.gnu.org/releases/freetype/freetype-${FREETYPE_VER}.tar.gz" "freetype-${FREETYPE_VER}"
 echo "♻️ Start compiling FREETYPE"
 cd "${COMPILED}/freetype-${FREETYPE_VER}"
 ./configure --prefix="${SOURCE}" --disable-shared --enable-static --enable-freetype-config
