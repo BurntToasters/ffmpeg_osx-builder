@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+
+import io
+import pathlib
+import re
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent
+VALIDATOR = ROOT / "verify-source-archive.py"
+
+
+def create_archive(path: pathlib.Path, members: list[tuple[str, bytes | None, str | None]]) -> None:
+    with tarfile.open(path, "w:gz") as archive:
+        for name, data, link_target in members:
+            info = tarfile.TarInfo(name)
+            if link_target is not None:
+                info.type = tarfile.SYMTYPE
+                info.linkname = link_target
+                archive.addfile(info)
+            elif data is None:
+                info.type = tarfile.DIRTYPE
+                archive.addfile(info)
+            else:
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+
+
+class SourceArchivePolicyTests(unittest.TestCase):
+    def validate(self, archive: pathlib.Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["python3", str(VALIDATOR), str(archive)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_accepts_single_root_with_internal_link(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            archive = pathlib.Path(directory) / "safe.tar.gz"
+            create_archive(
+                archive,
+                [
+                    ("safe/", None, None),
+                    ("safe/target.txt", b"ok", None),
+                    ("safe/link.txt", None, "target.txt"),
+                ],
+            )
+            result = self.validate(archive)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "safe")
+
+    def test_rejects_parent_traversal(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            archive = pathlib.Path(directory) / "traversal.tar.gz"
+            create_archive(archive, [("../escape.txt", b"bad", None)])
+            self.assertNotEqual(self.validate(archive).returncode, 0)
+
+    def test_rejects_absolute_path(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            archive = pathlib.Path(directory) / "absolute.tar.gz"
+            create_archive(archive, [("/tmp/escape.txt", b"bad", None)])
+            self.assertNotEqual(self.validate(archive).returncode, 0)
+
+    def test_rejects_escaping_link(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            archive = pathlib.Path(directory) / "link.tar.gz"
+            create_archive(
+                archive,
+                [
+                    ("safe/", None, None),
+                    ("safe/link.txt", None, "../../escape.txt"),
+                ],
+            )
+            self.assertNotEqual(self.validate(archive).returncode, 0)
+
+    def test_rejects_multiple_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            archive = pathlib.Path(directory) / "roots.tar.gz"
+            create_archive(
+                archive,
+                [("one/file.txt", b"one", None), ("two/file.txt", b"two", None)],
+            )
+            self.assertNotEqual(self.validate(archive).returncode, 0)
+
+    def test_rejects_special_file_types(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            archive = pathlib.Path(directory) / "fifo.tar.gz"
+            with tarfile.open(archive, "w:gz") as target:
+                directory_info = tarfile.TarInfo("safe/")
+                directory_info.type = tarfile.DIRTYPE
+                target.addfile(directory_info)
+                fifo = tarfile.TarInfo("safe/pipe")
+                fifo.type = tarfile.FIFOTYPE
+                target.addfile(fifo)
+            self.assertNotEqual(self.validate(archive).returncode, 0)
+
+    def test_source_lock_manifests_are_well_formed_and_unique(self) -> None:
+        checksums: set[str] = set()
+        for line in (ROOT / "source-checksums.sha256").read_text().splitlines():
+            digest, filename = line.split()
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            self.assertNotIn(filename, checksums)
+            checksums.add(filename)
+
+        git_locks: set[tuple[str, str]] = set()
+        for line in (ROOT / "source-git-locks.txt").read_text().splitlines():
+            name, ref, commit = line.split()
+            self.assertTrue(re.fullmatch(r"[0-9a-f]{40}", commit))
+            self.assertNotIn((name, ref), git_locks)
+            git_locks.add((name, ref))
+
+
+if __name__ == "__main__":
+    unittest.main()

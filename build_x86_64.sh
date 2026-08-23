@@ -18,6 +18,8 @@ SUCCESS=false
 REPO_DIR=$(pwd)
 SRC_CACHE="${REPO_DIR}/src_cache"
 BIN_OUT="${REPO_DIR}/bin/x86_64"
+SOURCE_CHECKSUMS="${REPO_DIR}/source-checksums.sha256"
+SOURCE_GIT_LOCKS="${REPO_DIR}/source-git-locks.txt"
 
 # Create directories
 mkdir -p "${SRC_CACHE}"
@@ -140,7 +142,7 @@ BREW_PREFIX=$(brew --prefix 2>/dev/null || echo "/usr/local")
 require_autotools() {
   local missing=()
   local tool
-  for tool in autoconf automake aclocal; do
+  for tool in autoconf automake aclocal python3; do
     if ! PATH="/usr/bin:/bin:/usr/sbin:/sbin:${BREW_PREFIX}/bin" command -v "${tool}" >/dev/null 2>&1; then
       missing+=("${tool}")
     fi
@@ -248,6 +250,47 @@ JOBS=$(sysctl -n hw.ncpu)
 echo "🚀 Using up to ${JOBS} compile threads."
 
 # Helper functions for preparing sources
+validate_archive() {
+  local archive=$1
+  local archive_root
+
+  archive_root=$(python3 "${REPO_DIR}/verify-source-archive.py" "${archive}") || {
+    echo "❌ Archive safety validation failed: ${archive}"
+    exit 1
+  }
+  REPLY="${archive_root}"
+}
+
+verify_archive_checksum() {
+  local archive=$1
+  local filename=$(basename "${archive}")
+  local expected
+  local actual
+
+  expected=$(awk -v filename="${filename}" '$2 == filename { print $1 }' "${SOURCE_CHECKSUMS}")
+  if [[ ! "${expected}" =~ '^[0-9a-f]{64}$' ]]; then
+    echo "❌ Missing or invalid SHA-256 lock for ${filename}"
+    exit 1
+  fi
+  actual=$(shasum -a 256 "${archive}" | awk '{ print $1 }')
+  if [ "${actual}" != "${expected}" ]; then
+    echo "❌ SHA-256 mismatch for ${filename}"
+    echo "   Expected: ${expected}"
+    echo "   Actual:   ${actual}"
+    exit 1
+  fi
+}
+
+expected_git_commit() {
+  local expected
+  expected=$(awk -v name="$1" -v ref="$2" '$1 == name && $2 == ref { print $3 }' "${SOURCE_GIT_LOCKS}")
+  if [[ ! "${expected}" =~ '^[0-9a-f]{40}$' ]]; then
+    echo "❌ No immutable commit lock for $1 ref $2" >&2
+    return 1
+  fi
+  echo "${expected}"
+}
+
 # prepare_tarball <name> <version> <url> <target_folder_name>
 prepare_tarball() {
   local name=$1
@@ -257,34 +300,27 @@ prepare_tarball() {
   local archive_name=$(basename "${url}")
 
   echo "📥 Preparing ${name} ${ver}..."
-  if [ -f "${SRC_CACHE}/${archive_name}" ] && ! tar -tf "${SRC_CACHE}/${archive_name}" >/dev/null 2>&1; then
-    echo "Discarding invalid cached archive ${archive_name}..."
-    rm -f "${SRC_CACHE}/${archive_name}"
-  fi
-
   if [ ! -f "${SRC_CACHE}/${archive_name}" ]; then
     echo "Downloading ${url}..."
-    curl -fL -o "${SRC_CACHE}/${archive_name}" "${url}"
+    rm -f "${SRC_CACHE}/${archive_name}.part"
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
+      --connect-timeout 30 --max-time 600 --retry 3 --retry-all-errors \
+      -fL -o "${SRC_CACHE}/${archive_name}.part" "${url}"
+    mv "${SRC_CACHE}/${archive_name}.part" "${SRC_CACHE}/${archive_name}"
   fi
 
+  verify_archive_checksum "${SRC_CACHE}/${archive_name}"
   if ! tar -tf "${SRC_CACHE}/${archive_name}" >/dev/null 2>&1; then
     echo "❌ Cached archive is invalid: ${SRC_CACHE}/${archive_name}"
     echo "   The download did not produce a readable tar archive."
     exit 1
   fi
 
+  validate_archive "${SRC_CACHE}/${archive_name}"
+  local extracted_dir="${REPLY}"
+
   echo "Extracting ${archive_name} to Ramdisk..."
   tar -xf "${SRC_CACHE}/${archive_name}" -C "${COMPILED}"
-  
-  # Determine actual extracted directory name
-  local extracted_dir=""
-  if [[ "${archive_name}" == *.tar.gz ]]; then
-    extracted_dir=$(tar -tf "${SRC_CACHE}/${archive_name}" | head -n 1 | cut -f 1 -d "/")
-  elif [[ "${archive_name}" == *.tar.xz ]]; then
-    extracted_dir=$(tar -tf "${SRC_CACHE}/${archive_name}" | head -n 1 | cut -f 1 -d "/")
-  elif [[ "${archive_name}" == *.tar.bz2 ]]; then
-    extracted_dir=$(tar -tf "${SRC_CACHE}/${archive_name}" | head -n 1 | cut -f 1 -d "/")
-  fi
 
   # Rename to target_folder if specified and different
   if [ -n "${target_folder}" ] && [ "${extracted_dir}" != "${target_folder}" ]; then
@@ -298,6 +334,8 @@ prepare_git() {
   local tag=$2
   local url=$3
   local target_folder=$4
+  local expected_commit
+  expected_commit=$(expected_git_commit "${name}" "${tag}")
 
   echo "📥 Preparing ${name} (git branch/tag: ${tag})..."
   if [ ! -d "${SRC_CACHE}/${name}" ]; then
@@ -307,8 +345,14 @@ prepare_git() {
     (cd "${SRC_CACHE}/${name}" && git remote set-url origin "${url}")
   fi
 
-  echo "Updating and checking out tag ${tag}..."
-  (cd "${SRC_CACHE}/${name}" && git fetch --all --tags && git checkout "${tag}")
+  echo "Updating and checking out locked commit ${expected_commit} (${tag})..."
+  (cd "${SRC_CACHE}/${name}" && git fetch --all --tags --prune && git checkout --detach "${expected_commit}")
+  local actual_commit
+  actual_commit=$(cd "${SRC_CACHE}/${name}" && git rev-parse HEAD)
+  if [ "${actual_commit}" != "${expected_commit}" ]; then
+    echo "❌ Git source lock mismatch for ${name}: expected ${expected_commit}, got ${actual_commit}"
+    exit 1
+  fi
 
   echo "Copying ${name} to Ramdisk..."
   # Clean old target on Ramdisk if any
@@ -319,7 +363,7 @@ prepare_git() {
 # --- DEPENDENCY PIPELINE ---
 
 # 1. YASM
-prepare_tarball "yasm" "${YASM_VER}" "http://www.tortall.net/projects/yasm/releases/yasm-${YASM_VER}.tar.gz" "yasm-${YASM_VER}"
+prepare_tarball "yasm" "${YASM_VER}" "https://www.tortall.net/projects/yasm/releases/yasm-${YASM_VER}.tar.gz" "yasm-${YASM_VER}"
 echo "♻️ Start compiling YASM"
 cd "${COMPILED}/yasm-${YASM_VER}"
 ./configure --prefix="${SOURCE}"

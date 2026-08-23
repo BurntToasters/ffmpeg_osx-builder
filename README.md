@@ -66,9 +66,18 @@ To remove the downloaded source cache (`./src_cache`), the compiled binaries dir
 
 1. **Ramdisk Workspace Creation**: Automatically creates and mounts an HFS+ Ramdisk (35.8 GB for ARM64, 33.9 GB for Intel) at `/Volumes/tempdisk` to compile dependencies in-memory.
 2. **Source Download Caching**: Downloads and extracts tarballs/git repos to `./src_cache` so that subsequent compiles are instantaneous and don't download from the network again.
-3. **Strict Path Isolation**: Temporarily unsets host paths (like Homebrew or MacPorts) to prevent compiler tools from dynamically linking against external libraries.
-4. **Parallel Multi-core Compiles**: Automatically detects the host's CPU core counts and uses the optimum number of parallel threads (`make -j`).
-5. **Artifact Preservation**: Automatically saves the final static binaries back to the host repository at `./bin/arm64` or `./bin/x86_64` before unmounting the Ramdisk.
+3. **Locked Source Integrity**: Verifies every source archive against `source-checksums.sha256`, rejects unsafe archive paths and links, and checks out git sources from `source-git-locks.txt` by immutable commit.
+4. **Strict Path Isolation**: Temporarily unsets host paths (like Homebrew or MacPorts) to prevent compiler tools from dynamically linking against external libraries.
+5. **Parallel Multi-core Compiles**: Automatically detects the host's CPU core counts and uses the optimum number of parallel threads (`make -j`).
+6. **Artifact Preservation**: Automatically saves the final static binaries back to the host repository at `./bin/arm64` or `./bin/x86_64` before unmounting the Ramdisk.
+
+When changing a source version, independently verify its upstream release, download it over HTTPS, and update the matching entry in `source-checksums.sha256` or `source-git-locks.txt` in the same commit. Builds fail closed when a source lock is missing or differs.
+
+Run source-policy regression tests with:
+
+```bash
+python3 test-source-security.py
+```
 
 ---
 
