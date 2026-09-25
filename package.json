@@ -1,0 +1,34 @@
+{
+  "name": "ffmpeg-osx-builder",
+  "version": "9.0.2",
+  "private": true,
+  "description": "Native static-dep FFmpeg builder for macOS, Linux, and Windows",
+  "license": "GPL-2.0-or-later",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "node scripts/cli.js build",
+    "build:mac": "node scripts/cli.js build --os macos",
+    "build:mac:arm64": "node scripts/cli.js build --os macos --arch arm64",
+    "build:mac:x64": "node scripts/cli.js build --os macos --arch x64",
+    "build:win": "node scripts/cli.js build --os win",
+    "build:win:arm64": "node scripts/cli.js build --os win --arch arm64",
+    "build:win:x64": "node scripts/cli.js build --os win --arch x64",
+    "build:linux": "node scripts/cli.js build --os linux",
+    "build:linux:arm64": "node scripts/cli.js build --os linux --arch arm64",
+    "build:linux:x64": "node scripts/cli.js build --os linux --arch x64",
+    "pack": "node scripts/cli.js pack",
+    "pack:mac:arm64": "node scripts/cli.js pack --os macos --arch arm64",
+    "pack:mac:x64": "node scripts/cli.js pack --os macos --arch x64",
+    "pack:win:arm64": "node scripts/cli.js pack --os win --arch arm64",
+    "pack:win:x64": "node scripts/cli.js pack --os win --arch x64",
+    "pack:linux:arm64": "node scripts/cli.js pack --os linux --arch arm64",
+    "pack:linux:x64": "node scripts/cli.js pack --os linux --arch x64",
+    "reset": "node scripts/cli.js reset",
+    "setup": "node scripts/cli.js setup",
+    "setup:mac": "node scripts/cli.js setup --os macos",
+    "setup:deb": "node scripts/cli.js setup --os linux",
+    "setup:win": "node scripts/cli.js setup --os win"
+  }
+}

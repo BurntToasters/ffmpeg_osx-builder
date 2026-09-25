@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../lib/common.sh
+source "${SCRIPT_DIR}/../lib/common.sh"
+
+export FFMPEG_BUILD_OS="${FFMPEG_BUILD_OS:-win}"
+case "$(uname -m)" in
+  arm64|aarch64) export FFMPEG_BUILD_ARCH="${FFMPEG_BUILD_ARCH:-arm64}" ;;
+  *) export FFMPEG_BUILD_ARCH="${FFMPEG_BUILD_ARCH:-x64}" ;;
+esac
+
+require_os win
+init_build "$@"
+require_arch
+
+if [ -z "${MSYSTEM:-}" ]; then
+  die "Windows builds must run inside MSYS2 (MINGW64 or CLANGARM64)."
+fi
+if [ "${TARGET_ARCH}" = "arm64" ] && [ "${MSYSTEM}" != "CLANGARM64" ]; then
+  die "win-arm64 requires MSYSTEM=CLANGARM64 (got ${MSYSTEM})."
+fi
+if [ "${TARGET_ARCH}" = "x64" ] && [ "${MSYSTEM}" != "MINGW64" ]; then
+  die "win-x64 requires MSYSTEM=MINGW64 (got ${MSYSTEM})."
+fi
+
+if [ -z "${MINGW_PREFIX:-}" ]; then
+  if [ "${MSYSTEM}" = "CLANGARM64" ]; then
+    MINGW_PREFIX=/clangarm64
+  else
+    MINGW_PREFIX=/mingw64
+  fi
+  export MINGW_PREFIX
+fi
+
+export MSYS2_ARG_CONV_EXCL="*"
+export PATH="${MINGW_PREFIX}/bin:/usr/bin:/bin:${PATH}"
+
+require_host_tools
+[ -x "${REPO_DIR}/ffmpeg_src/configure" ] || die "Missing ./ffmpeg_src"
+
+trap cleanup_exit EXIT
+setup_workspace
+isolate_env
+export PATH="${SOURCE}/bin:${MINGW_PREFIX}/bin:/usr/bin:/bin"
+
+if [ "${MSYSTEM}" = "CLANGARM64" ]; then
+  export CC="${CC:-clang}"
+  export CXX="${CXX:-clang++}"
+  FFMPEG_EXTRA_LIBS=(-lc++)
+  FFMPEG_EXTRA_LDFLAGS=(-static)
+else
+  export CC="${CC:-gcc}"
+  export CXX="${CXX:-g++}"
+  FFMPEG_EXTRA_LIBS=(-lstdc++)
+  FFMPEG_EXTRA_LDFLAGS=(-static -static-libgcc -static-libstdc++)
+fi
+export CPPFLAGS="-I${SOURCE}/include"
+export LDFLAGS="-L${SOURCE}/lib"
+CMAKE_PLATFORM_ARGS=(-G "MSYS Makefiles")
+FFMPEG_PLATFORM_FLAGS=(--target-os=mingw32 --enable-d3d11va)
+
+build_all_deps
+build_ffmpeg
+install_artifacts
+SUCCESS=true
+cleanup_workspace

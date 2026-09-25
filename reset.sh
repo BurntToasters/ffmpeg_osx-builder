@@ -1,35 +1,29 @@
-#!/bin/zsh
+#!/bin/bash
 #
-# reset.sh - Clean up the repository by removing cache and output binary directories,
-# and ejecting the build Ramdisk if it is currently mounted.
+# reset.sh - Remove cache, output, workspaces, and eject a macOS ramdisk.
 #
-
-# Fail on error
-set -o errexit
-set -o pipefail
-set -o nounset
-
-# Root directory of this repository
-REPO_DIR=$(pwd)
+set -euo pipefail
+REPO_DIR=$(cd "$(dirname "$0")" && pwd)
+cd "${REPO_DIR}"
+if command -v node >/dev/null 2>&1; then
+  exec node scripts/cli.js reset
+fi
 
 echo "♻️ Resetting repository..."
+for directory in src_cache bin work dist; do
+  if [ -d "${REPO_DIR}/${directory}" ]; then
+    echo "🗑️ Removing ${directory}..."
+    rm -rf "${REPO_DIR}/${directory}"
+  fi
+done
 
-# Remove src_cache
-if [ -d "${REPO_DIR}/src_cache" ]; then
-  echo "🗑️ Removing src_cache..."
-  rm -rf "${REPO_DIR}/src_cache"
-fi
-
-# Remove bin
-if [ -d "${REPO_DIR}/bin" ]; then
-  echo "🗑️ Removing bin..."
-  rm -rf "${REPO_DIR}/bin"
-fi
-
-# Clean up/eject Ramdisk if mounted
-if df | grep -q "/Volumes/tempdisk"; then
-  echo "⏏ Ejecting build Ramdisk..."
-  diskutil eject "/Volumes/tempdisk" || true
+if command -v df >/dev/null 2>&1; then
+  for mount in /Volumes/tempdisk /Volumes/tempdisk-arm64 /Volumes/tempdisk-x64; do
+    if df | grep -q "${mount}"; then
+      echo "⏏ Ejecting ${mount}..."
+      diskutil eject "${mount}" || true
+    fi
+  done
 fi
 
 echo "✨ Repository reset complete!"
