@@ -1,0 +1,486 @@
+# Library recipes. Relies on variables and helpers from common.sh / versions.sh.
+
+run_make() {
+  make -j "${JOBS}"
+  make install
+}
+
+configure_static() {
+  refresh_config_scripts
+  local pic=()
+  if [ "${TARGET_OS}" = "linux" ]; then
+    pic+=(--with-pic)
+  fi
+  ./configure --prefix="${SOURCE}" --disable-shared --enable-static \
+    ${pic[@]+"${pic[@]}"} "$@"
+}
+
+legacy_cflags() {
+  export CFLAGS="${CFLAGS:-} -Wno-error=implicit-function-declaration -Wno-implicit-function-declaration"
+}
+
+build_xz() {
+  prepare_tarball "xz" "${XZ_VER}" \
+    "https://github.com/tukaani-project/xz/releases/download/v${XZ_VER}/xz-${XZ_VER}.tar.gz" "xz"
+  log "♻️ Compiling XZ"
+  (
+    cd "${COMPILED}/xz"
+    configure_static --disable-docs --disable-examples
+    run_make
+  )
+}
+
+build_zlib() {
+  prepare_tarball "zlib" "${ZLIB_VER}" \
+    "https://zlib.net/fossils/zlib-${ZLIB_VER}.tar.gz" "zlib-${ZLIB_VER}"
+  log "♻️ Compiling ZLIB"
+  (
+    cd "${COMPILED}/zlib-${ZLIB_VER}"
+    ./configure --prefix="${SOURCE}" --static
+    run_make
+  )
+  remove_installed_shared libz
+}
+
+build_libxml2() {
+  local series="${LIBXML2_VER%.*}"
+  prepare_tarball "libxml2" "${LIBXML2_VER}" \
+    "https://download.gnome.org/sources/libxml2/${series}/libxml2-${LIBXML2_VER}.tar.xz" \
+    "libxml2-${LIBXML2_VER}"
+  log "♻️ Compiling libxml2"
+  (
+    cd "${COMPILED}/libxml2-${LIBXML2_VER}"
+    configure_static --without-python
+    run_make
+  )
+}
+
+build_libiconv() {
+  [ "${TARGET_OS}" != "linux" ] || return 0
+  prepare_tarball "libiconv" "${ICONV_VER}" \
+    "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-${ICONV_VER}.tar.gz" \
+    "libiconv-${ICONV_VER}"
+  log "♻️ Compiling libiconv"
+  (
+    cd "${COMPILED}/libiconv-${ICONV_VER}"
+    configure_static
+    run_make
+  )
+}
+
+build_lame() {
+  prepare_git "lame" "${LAME_TAG}" "https://github.com/rbrito/lame.git" "lame"
+  log "♻️ Compiling LAME"
+  (
+    cd "${COMPILED}/lame"
+    configure_static
+    run_make
+  )
+}
+
+build_x264() {
+  prepare_git "x264" "${X264_TAG}" "https://code.videolan.org/videolan/x264.git" "x264"
+  log "♻️ Compiling x264"
+  (
+    cd "${COMPILED}/x264"
+    ./configure --prefix="${SOURCE}" --disable-shared --enable-static --enable-pic
+    run_make
+    make install-lib-static || true
+  )
+}
+
+build_x265() {
+  prepare_git "x265" "${X265_TAG}" "https://bitbucket.org/multicoreware/x265_git.git" "x265"
+  log "♻️ Compiling x265"
+  rm -f "${SOURCE}/include/x265"*.h "${SOURCE}/lib/libx265.a"
+  patch_legacy_cmake "${COMPILED}/x265/source/CMakeLists.txt"
+
+  (
+    cd "${COMPILED}/x265/source"
+    cmake_configure -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=NO \
+      -DEXPORT_C_API=NO -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF .
+    make -j "${JOBS}"
+    mv libx265.a libx265_main12.a
+    make clean-generated || true
+    rm -f CMakeCache.txt
+
+    cmake_configure -DHIGH_BIT_DEPTH=ON -DMAIN10=ON -DENABLE_HDR10_PLUS=ON \
+      -DENABLE_SHARED=NO -DEXPORT_C_API=NO -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF .
+    make -j "${JOBS}"
+    mv libx265.a libx265_main10.a
+    make clean-generated || true
+    rm -f CMakeCache.txt
+
+    local extra_link="-L."
+    if [ "${TARGET_OS}" = "macos" ] && [ "${TARGET_ARCH}" = "x64" ]; then
+      extra_link="-arch x86_64 -L."
+    elif [ "${TARGET_OS}" = "macos" ]; then
+      extra_link="-arch arm64 -L."
+    fi
+    cmake_configure -DEXTRA_LIB="x265_main10.a;x265_main12.a" \
+      -DEXTRA_LINK_FLAGS="${extra_link}" -DLINKED_10BIT=ON -DLINKED_12BIT=ON \
+      -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF .
+    make clean || true
+    make -j "${JOBS}"
+    mv libx265.a libx265_main.a
+    merge_static_libs libx265.a libx265_main.a libx265_main10.a libx265_main12.a
+    make install
+  )
+}
+
+build_vpx() {
+  prepare_git "libvpx" "${VPX_TAG}" "https://chromium.googlesource.com/webm/libvpx.git" "libvpx"
+  log "♻️ Compiling libvpx"
+  local target_flag=()
+  case "${TARGET_OS}-${TARGET_ARCH}" in
+    win-x64) target_flag=(--target=x86_64-win64-gcc) ;;
+    win-arm64) target_flag=(--target=generic-gnu) ;;
+  esac
+  (
+    cd "${COMPILED}/libvpx"
+    ./configure --prefix="${SOURCE}" --enable-vp8 --enable-postproc \
+      --enable-vp9-postproc --enable-vp9-highbitdepth --disable-examples \
+      --disable-docs --enable-multi-res-encoding --disable-unit-tests \
+      --enable-pic --disable-shared ${target_flag[@]+"${target_flag[@]}"}
+    run_make
+  )
+}
+
+build_expat() {
+  local under="${EXPAT_VER//./_}"
+  prepare_tarball "expat" "${EXPAT_VER}" \
+    "https://github.com/libexpat/libexpat/releases/download/R_${under}/expat-${EXPAT_VER}.tar.gz" \
+    "expat-${EXPAT_VER}"
+  log "♻️ Compiling expat"
+  (
+    cd "${COMPILED}/expat-${EXPAT_VER}"
+    configure_static
+    run_make
+  )
+}
+
+build_gettext() {
+  # Not linked into ffmpeg; skip the multi-hour gettext tree on every OS.
+  return 0
+}
+
+build_libpng() {
+  prepare_tarball "libpng" "${LIBPNG_VER}" \
+    "https://download.sourceforge.net/libpng/libpng-${LIBPNG_VER}.tar.gz" \
+    "libpng-${LIBPNG_VER}"
+  log "♻️ Compiling libpng"
+  (
+    cd "${COMPILED}/libpng-${LIBPNG_VER}"
+    configure_static --disable-dependency-tracking --disable-silent-rules
+    run_make
+  )
+}
+
+build_enca() {
+  [ "${TARGET_OS}" != "win" ] || return 0
+  prepare_tarball "enca" "${ENCA_VER}" \
+    "https://github.com/nijel/enca/archive/refs/tags/${ENCA_VER}.tar.gz" \
+    "enca-${ENCA_VER}"
+  log "♻️ Compiling enca"
+  (
+    cd "${COMPILED}/enca-${ENCA_VER}"
+    legacy_cflags
+    configure_static
+    run_make
+  )
+}
+
+build_fribidi() {
+  prepare_tarball "fribidi" "${FRIBIDI_VER}" \
+    "https://github.com/fribidi/fribidi/releases/download/v${FRIBIDI_VER}/fribidi-${FRIBIDI_VER}.tar.xz" \
+    "fribidi-${FRIBIDI_VER}"
+  log "♻️ Compiling fribidi"
+  (
+    cd "${COMPILED}/fribidi-${FRIBIDI_VER}"
+    configure_static --disable-silent-rules --disable-debug --disable-dependency-tracking
+    run_make
+  )
+}
+
+build_freetype() {
+  prepare_tarball "freetype" "${FREETYPE_VER}" \
+    "https://download-mirror.savannah.gnu.org/releases/freetype/freetype-${FREETYPE_VER}.tar.gz" \
+    "freetype-${FREETYPE_VER}"
+  log "♻️ Compiling freetype"
+  (
+    cd "${COMPILED}/freetype-${FREETYPE_VER}"
+    configure_static --enable-freetype-config
+    run_make
+  )
+}
+
+build_fontconfig() {
+  [ "${TARGET_OS}" != "win" ] || return 0
+  prepare_tarball "fontconfig" "${FONTCONFIG_VER}" \
+    "https://www.freedesktop.org/software/fontconfig/release/fontconfig-${FONTCONFIG_VER}.tar.gz" \
+    "fontconfig-${FONTCONFIG_VER}"
+  log "♻️ Compiling fontconfig"
+  local extra=(--enable-iconv --disable-libxml2 --disable-dependency-tracking --disable-silent-rules --disable-nls --disable-docs --with-libuuid=no)
+  (
+    cd "${COMPILED}/fontconfig-${FONTCONFIG_VER}"
+    configure_static "${extra[@]}"
+    run_make
+  )
+}
+
+build_harfbuzz() {
+  prepare_tarball "harfbuzz" "${HARFBUZZ_VER}" \
+    "https://github.com/harfbuzz/harfbuzz/releases/download/${HARFBUZZ_VER}/harfbuzz-${HARFBUZZ_VER}.tar.xz" \
+    "harfbuzz-${HARFBUZZ_VER}"
+  log "♻️ Compiling harfbuzz"
+  (
+    cd "${COMPILED}/harfbuzz-${HARFBUZZ_VER}"
+    configure_static
+    run_make
+  )
+}
+
+build_libass() {
+  prepare_tarball "libass" "${LIBASS_VER}" \
+    "https://github.com/libass/libass/releases/download/${LIBASS_VER}/libass-${LIBASS_VER}.tar.xz" \
+    "libass-${LIBASS_VER}"
+  log "♻️ Compiling libass"
+  (
+    cd "${COMPILED}/libass-${LIBASS_VER}"
+    configure_static --disable-fontconfig
+    run_make
+  )
+}
+
+build_opus() {
+  prepare_tarball "opus" "${OPUS_VER}" \
+    "https://downloads.xiph.org/releases/opus/opus-${OPUS_VER}.tar.gz" \
+    "opus-${OPUS_VER}"
+  log "♻️ Compiling opus"
+  (
+    cd "${COMPILED}/opus-${OPUS_VER}"
+    configure_static
+    run_make
+  )
+}
+
+build_libogg() {
+  prepare_tarball "libogg" "${LIBOGG_VER}" \
+    "https://downloads.xiph.org/releases/ogg/libogg-${LIBOGG_VER}.tar.gz" \
+    "libogg-${LIBOGG_VER}"
+  log "♻️ Compiling libogg"
+  (
+    cd "${COMPILED}/libogg-${LIBOGG_VER}"
+    configure_static --disable-dependency-tracking
+    run_make
+  )
+}
+
+build_libvorbis() {
+  prepare_tarball "libvorbis" "${LIBVORBIS_VER}" \
+    "https://downloads.xiph.org/releases/vorbis/libvorbis-${LIBVORBIS_VER}.tar.gz" \
+    "libvorbis-${LIBVORBIS_VER}"
+  log "♻️ Compiling libvorbis"
+  (
+    cd "${COMPILED}/libvorbis-${LIBVORBIS_VER}"
+    remove_obsolete_darwin_flags
+    configure_static \
+      --with-ogg-libraries="${SOURCE}/lib" \
+      --with-ogg-includes="${SOURCE}/include/"
+    run_make
+  )
+}
+
+build_theora() {
+  prepare_tarball "libtheora" "${THEORA_VER}" \
+    "https://downloads.xiph.org/releases/theora/libtheora-${THEORA_VER}.tar.bz2" \
+    "libtheora-${THEORA_VER}"
+  log "♻️ Compiling theora"
+  (
+    cd "${COMPILED}/libtheora-${THEORA_VER}"
+    legacy_cflags
+    configure_static --disable-asm --disable-examples \
+      --with-ogg-libraries="${SOURCE}/lib" \
+      --with-ogg-includes="${SOURCE}/include/" \
+      --with-vorbis-libraries="${SOURCE}/lib" \
+      --with-vorbis-includes="${SOURCE}/include/"
+    run_make
+  )
+}
+
+build_vidstab() {
+  prepare_git "vid.stab" "${VIDSTAB_TAG}" "https://github.com/georgmartius/vid.stab.git" "vidstab"
+  log "♻️ Compiling vid.stab"
+  local extra=()
+  if [ "${TARGET_ARCH}" = "arm64" ]; then
+    extra+=(-DSSE2_FOUND=FALSE -DSSE_FOUND=FALSE)
+  fi
+  (
+    cd "${COMPILED}/vidstab"
+    cmake_configure -DLIBTYPE=STATIC -DUSE_OMP=OFF -DENABLE_SHARED=off \
+      ${extra[@]+"${extra[@]}"} .
+    run_make
+  )
+}
+
+build_snappy() {
+  prepare_tarball "snappy" "${SNAPPY_VER}" \
+    "https://github.com/google/snappy/archive/refs/tags/${SNAPPY_VER}.tar.gz" "snappy"
+  log "♻️ Compiling snappy"
+  (
+    cd "${COMPILED}/snappy"
+    cmake_configure -DENABLE_SHARED=OFF -DSNAPPY_BUILD_TESTS=OFF \
+      -DSNAPPY_BUILD_BENCHMARKS=OFF .
+    run_make
+  )
+}
+
+build_openjpeg() {
+  prepare_tarball "openjpeg" "${OPENJPEG_VER}" \
+    "https://github.com/uclouvain/openjpeg/archive/refs/tags/v${OPENJPEG_VER}.tar.gz" \
+    "openjpeg-${OPENJPEG_VER}"
+  log "♻️ Compiling OpenJPEG"
+  (
+    cd "${COMPILED}/openjpeg-${OPENJPEG_VER}"
+    cmake_configure -DBUILD_CODEC=OFF -DBUILD_STATIC_LIBS=ON .
+    run_make
+  )
+  remove_installed_shared libopenjp2
+}
+
+build_aom() {
+  prepare_git "aom" "${AOM_TAG}" "https://aomedia.googlesource.com/aom.git" "aom"
+  log "♻️ Compiling libaom"
+  local extra=()
+  if [ "${TARGET_OS}" = "macos" ] && [ "${TARGET_ARCH}" = "arm64" ]; then
+    extra+=(-DCONFIG_RUNTIME_CPU_DETECT=0)
+  fi
+  (
+    cd "${COMPILED}/aom"
+    rm -rf aom_build
+    mkdir aom_build
+    cd aom_build
+    cmake_configure "${COMPILED}/aom" -DENABLE_TESTS=0 -DENABLE_EXAMPLES=0 \
+      -DENABLE_TOOLS=0 -DENABLE_DOCS=0 -DLIBTYPE=STATIC \
+      -DAOM_TARGET_CPU="$(aom_cpu)" ${extra[@]+"${extra[@]}"}
+    run_make
+  )
+}
+
+build_webp() {
+  prepare_tarball "libwebp" "${WEBP_VER}" \
+    "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-${WEBP_VER}.tar.gz" \
+    "libwebp-${WEBP_VER}"
+  log "♻️ Compiling libwebp"
+  (
+    cd "${COMPILED}/libwebp-${WEBP_VER}"
+    cmake_configure \
+      -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF \
+      -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF \
+      -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_EXTRAS=OFF .
+    run_make
+  )
+}
+
+build_zimg() {
+  prepare_tarball "zimg" "${ZIMG_VER}" \
+    "https://github.com/sekrit-twc/zimg/archive/refs/tags/release-${ZIMG_VER}.tar.gz" \
+    "zimg-release-${ZIMG_VER}"
+  log "♻️ Compiling zimg"
+  (
+    cd "${COMPILED}/zimg-release-${ZIMG_VER}"
+    ./autogen.sh
+    configure_static
+    run_make
+  )
+}
+
+build_svtav1() {
+  prepare_git "SVT-AV1" "${SVTAV1_TAG}" "https://gitlab.com/AOMediaCodec/SVT-AV1.git" "SVT-AV1"
+  log "♻️ Compiling SVT-AV1"
+  (
+    cd "${COMPILED}/SVT-AV1"
+    cmake_configure -DBUILD_DEC=OFF -DLIBTYPE=STATIC -DENABLE_SHARED=OFF \
+      -DENABLE_STATIC=ON .
+    run_make
+  )
+}
+
+build_kvazaar() {
+  prepare_tarball "kvazaar" "${KVAZAAR_VER}" \
+    "https://github.com/ultravideo/kvazaar/archive/refs/tags/v${KVAZAAR_VER}.tar.gz" \
+    "kvazaar-${KVAZAAR_VER}"
+  log "♻️ Compiling kvazaar"
+  (
+    cd "${COMPILED}/kvazaar-${KVAZAAR_VER}"
+    if [ -f ./autogen.sh ]; then
+      sh ./autogen.sh
+    fi
+    configure_static
+    run_make
+  )
+}
+
+build_udfread() {
+  prepare_git "libudfread" "${UDFREAD_TAG}" \
+    "https://code.videolan.org/videolan/libudfread.git" "libudfread"
+  log "♻️ Compiling libudfread"
+  (
+    cd "${COMPILED}/libudfread"
+    if [ -x ./bootstrap ]; then
+      ./bootstrap
+      configure_static
+      run_make
+    else
+      build_mesonless_libudfread "${UDFREAD_TAG}"
+    fi
+  )
+}
+
+build_libbluray() {
+  prepare_git "libbluray" "${BLURAY_TAG}" \
+    "https://code.videolan.org/videolan/libbluray.git" "libbluray"
+  log "♻️ Compiling libbluray"
+  (
+    cd "${COMPILED}/libbluray"
+    namespace_libbluray_private_symbols
+    ./bootstrap
+    configure_static --disable-dependency-tracking --disable-silent-rules \
+      --without-libxml2 --without-freetype --disable-doxygen-doc --disable-bdjava-jar
+    run_make
+  )
+}
+
+build_all_deps() {
+  build_xz
+  build_zlib
+  build_libxml2
+  build_libiconv
+  build_lame
+  build_x264
+  build_x265
+  build_vpx
+  build_expat
+  build_gettext
+  build_libpng
+  build_enca
+  build_fribidi
+  build_freetype
+  build_fontconfig
+  build_harfbuzz
+  build_libass
+  build_opus
+  build_libogg
+  build_libvorbis
+  build_theora
+  build_vidstab
+  build_snappy
+  build_openjpeg
+  build_aom
+  build_webp
+  build_zimg
+  build_svtav1
+  build_kvazaar
+  build_udfread
+  build_libbluray
+}

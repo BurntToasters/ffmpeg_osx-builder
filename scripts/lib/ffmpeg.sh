@@ -1,0 +1,77 @@
+# Configure, compile, and install vendored FFmpeg.
+
+common_ffmpeg_enables() {
+  FFMPEG_COMMON_FLAGS=(
+    --enable-gpl
+    --disable-autodetect
+    --enable-zlib
+    --enable-iconv
+    --enable-libbluray
+    --enable-libopenjpeg
+    --enable-libopus
+    --enable-libmp3lame
+    --enable-libx264
+    --enable-libx265
+    --enable-libvpx
+    --enable-libwebp
+    --enable-libass
+    --enable-libfreetype
+    --enable-libtheora
+    --enable-libvorbis
+    --enable-libsnappy
+    --enable-libaom
+    --enable-libvidstab
+    --enable-libzimg
+    --enable-libsvtav1
+    --enable-libkvazaar
+    --enable-libharfbuzz
+    --pkg-config-flags=--static
+    --disable-ffplay
+    --enable-runtime-cpudetect
+  )
+  if [ "${TARGET_OS}" != "win" ]; then
+    FFMPEG_COMMON_FLAGS+=(--enable-fontconfig)
+  fi
+}
+
+build_ffmpeg() {
+  [ -x "${REPO_DIR}/ffmpeg_src/configure" ] || die "Missing ${REPO_DIR}/ffmpeg_src/configure"
+
+  log "♻️ Compiling FFmpeg"
+  rm -rf "${COMPILED}/ffmpeg"
+  cp -R "${REPO_DIR}/ffmpeg_src" "${COMPILED}/ffmpeg"
+
+  common_ffmpeg_enables
+
+  local extra_cflags="-I${SOURCE}/include"
+  local extra_ldflags="-L${SOURCE}/lib"
+  if [ "${#FFMPEG_EXTRA_CFLAGS[@]}" -gt 0 ]; then
+    extra_cflags="${extra_cflags} ${FFMPEG_EXTRA_CFLAGS[*]}"
+  fi
+  if [ "${#FFMPEG_EXTRA_LDFLAGS[@]}" -gt 0 ]; then
+    extra_ldflags="${extra_ldflags} ${FFMPEG_EXTRA_LDFLAGS[*]}"
+  fi
+  local config_args=(
+    --prefix="${SOURCE}"
+    --arch="$(ffmpeg_arch)"
+    --cc="${CC}"
+    --extra-cflags="${extra_cflags}"
+    --extra-ldflags="${extra_ldflags}"
+  )
+  if [ -n "${PKG_CONFIG:-}" ]; then
+    config_args+=(--pkg-config="${PKG_CONFIG}")
+  fi
+  if [ "${#FFMPEG_EXTRA_LIBS[@]}" -gt 0 ]; then
+    config_args+=(--extra-libs="${FFMPEG_EXTRA_LIBS[*]}")
+  fi
+
+  (
+    cd "${COMPILED}/ffmpeg"
+    ./configure \
+      "${config_args[@]}" \
+      "${FFMPEG_COMMON_FLAGS[@]}" \
+      ${FFMPEG_PLATFORM_FLAGS[@]+"${FFMPEG_PLATFORM_FLAGS[@]}"}
+    make -j "${JOBS}"
+    make install
+  )
+}

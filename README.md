@@ -1,96 +1,104 @@
-# macOS Static FFmpeg Builder
+# Static FFmpeg Builder
 
-This repository contains automated, production-grade Zsh scripts to compile **fully static** FFmpeg binaries (`ffmpeg`, `ffprobe`, and `ffplay`) for macOS. The scripts run on a Ramdisk workspace to optimize compilation speeds and prevent SSD wear.
+Native, production-grade scripts that compile **static-dep** FFmpeg binaries (`ffmpeg` and `ffprobe`) for macOS, Linux, and Windows. An npm CLI is the command surface; each target still builds on that OS/arch.
+
+Release archives match the `examples/` layout: a flat 7z named `ffmpeg_<os>_<arch>.7z` that contains only the two binaries.
 
 ## Prerequisites
 
-1. **Xcode Command Line Tools**: Make sure you have Xcode Command Line Tools installed:
-   ```bash
-   xcode-select --install
-   ```
-2. **Local FFmpeg Clone**: You must clone the FFmpeg repository into `./ffmpeg_src` in this directory:
-   ```bash
-   git clone https://github.com/FFmpeg/FFmpeg.git ffmpeg_src
-   ```
+1. **Node.js 18+**
+2. **Vendored FFmpeg** in `./ffmpeg_src` (this repo already vendors 9.0.2)
+3. Platform bootstrap, then `npm run setup:*` for the rest of the host toolchain:
 
----
+```bash
+npm run setup          # current machine
+npm run setup:mac      # Homebrew + Xcode CLT + Rosetta
+npm run setup:deb      # apt packages on Debian/Ubuntu (p7zip-full; 7zip if available)
+npm run setup:win      # MSYS2 packages (+ 7-Zip via Chocolatey if present)
+```
+
+`setup:mac` needs [Homebrew](https://brew.sh). `setup:deb` is Debian/Ubuntu only (Fedora/Arch are unsupported). `setup:win` needs [MSYS2](https://www.msys2.org/) first (`MINGW64` on x64, `CLANGARM64` on arm64). The npm CLI locates `C:\msys64\usr\bin\bash.exe` or `MSYS2_BASH`.
+
+Intel macOS builds on Apple Silicon run `scripts/macos/build.sh` under Rosetta (`arch -x86_64 /bin/bash`), not the arm64 Node binary.
 
 ## Usage
 
-Depending on your Mac's CPU architecture, run the corresponding build script:
-
-### 🍏 Apple Silicon (M1/M2/M3)
-By default, the script downloads and compiles the **latest stable releases** of all dependencies:
 ```bash
-./build_arm64.sh
+npm run setup                 # install local host tools
+npm run build                 # current OS + arch
+npm run build:mac             # current macOS arch
+npm run build:mac:arm64
+npm run build:mac:x64
+npm run build:linux
+npm run build:linux:x64
+npm run build:linux:arm64
+npm run build:win:x64
+npm run build:win:arm64
+
+npm run pack                  # pack every built bin/<os>/<arch>
+npm run pack:mac:arm64
+npm run reset                 # src_cache, bin, work, dist, ramdisk
 ```
 
-To build using the **original hardcoded versions** from the instructions:
-```bash
-./build_arm64.sh --use-hardcoded
-```
-
-### 💻 Intel Macs
-By default, the script downloads and compiles the **latest stable releases** of all dependencies:
-```bash
-./build_x86_64.sh
-```
-
-To build using the **original hardcoded versions** from the instructions:
-```bash
-./build_x86_64.sh --use-hardcoded
-```
-
-### 🧩 Intel Build on Apple Silicon
-On Apple Silicon, run the Intel build from a Rosetta-translated shell. Starting
-`build_x86_64.sh` from a normal arm64 shell will compile dependencies as arm64
-and fail partway through the build.
+Pass `--use-hardcoded` after `--` to pin the older dependency table:
 
 ```bash
-softwareupdate --install-rosetta --agree-to-license
-arch -x86_64 /bin/zsh
-cd /path/to/ffmpeg_osx-builder
-uname -m # should print x86_64
-./build_x86_64.sh
+npm run build:mac:arm64 -- --use-hardcoded
 ```
 
-### 🧹 Cleaning/Resetting the Repository
-To remove the downloaded source cache (`./src_cache`), the compiled binaries directory (`./bin`), and unmount/eject the build Ramdisk, run:
-```bash
-./reset.sh
-```
+The original `./build_arm64.sh` and `./build_x86_64.sh` wrappers still work.
 
----
+## Artifacts
 
-## How It Works
+| Target | Binaries | Archive |
+|---|---|---|
+| macOS arm64 | `bin/macos/arm64/{ffmpeg,ffprobe}` | `dist/ffmpeg_macOS_arm64.7z` |
+| macOS x64 | `bin/macos/x64/{ffmpeg,ffprobe}` | `dist/ffmpeg_macOS_x64.7z` |
+| Linux arm64 | `bin/linux/arm64/{ffmpeg,ffprobe}` | `dist/ffmpeg_linux_arm64.7z` |
+| Linux x64 | `bin/linux/x64/{ffmpeg,ffprobe}` | `dist/ffmpeg_linux_x64.7z` |
+| Windows arm64 | `bin/win/arm64/{ffmpeg.exe,ffprobe.exe}` | `dist/ffmpeg_win_arm64.7z` |
+| Windows x64 | `bin/win/x64/{ffmpeg.exe,ffprobe.exe}` | `dist/ffmpeg_win_x64.7z` |
 
-1. **Ramdisk Workspace Creation**: Automatically creates and mounts an HFS+ Ramdisk (35.8 GB for ARM64, 33.9 GB for Intel) at `/Volumes/tempdisk` to compile dependencies in-memory.
-2. **Source Download Caching**: Downloads and extracts tarballs/git repos to `./src_cache` so that subsequent compiles are instantaneous and don't download from the network again.
-3. **Locked Source Integrity**: Verifies every source archive against `source-checksums.sha256`, rejects unsafe archive paths and links, and checks out git sources from `source-git-locks.txt` by immutable commit.
-4. **Strict Path Isolation**: Temporarily unsets host paths (like Homebrew or MacPorts) to prevent compiler tools from dynamically linking against external libraries.
-5. **Parallel Multi-core Compiles**: Automatically detects the host's CPU core counts and uses the optimum number of parallel threads (`make -j`).
-6. **Artifact Preservation**: Automatically saves the final static binaries back to the host repository at `./bin/arm64` or `./bin/x86_64` before unmounting the Ramdisk.
+`ffplay` is not built.
 
-When changing a source version, independently verify its upstream release, download it over HTTPS, and update the matching entry in `source-checksums.sha256` or `source-git-locks.txt` in the same commit. Builds fail closed when a source lock is missing or differs.
+## Branching and releases
 
-Run source-policy regression tests with:
+Work on `development`. Merging into `main` runs the six native GitHub Actions jobs (`macos-15` arm64 + Rosetta x64, `ubuntu-24.04`, `ubuntu-24.04-arm`, `windows-latest` MINGW64, `windows-11-arm` CLANGARM64). When all succeed, CI opens a **draft** GitHub Release tagged `v<FFmpeg version>` (currently `v9.0.2`), attaches the six 7z files, and uses [`CHANGELOG.md`](CHANGELOG.md) as the notes.
+
+Release numbers follow the vendored FFmpeg tree in `ffmpeg_src/RELEASE`. Keep `package.json` `version` and the changelog heading on the same number when you rebase FFmpeg. Review the draft, then publish it by hand. `workflow_dispatch` on `main` retries a failed draft without another merge.
+
+## How it works
+
+1. **Isolated prefix**: libraries install into `$WORK_ROOT/sw`. `PKG_CONFIG_LIBDIR` points only there. CMake ignores Homebrew/`/usr/local` lib dirs. FFmpeg is configured with `--disable-autodetect`.
+2. **Workspace**: a 35.8 GB ramdisk at `/Volumes/tempdisk-<arch>` on a local Mac with ≥64 GiB RAM; otherwise `./work/<os>-<arch>` or `$RUNNER_TEMP`. Set `FFMPEG_FORCE_DISK=1` to skip the ramdisk.
+3. **Source cache**: tarballs and git clones live in `./src_cache`.
+4. **Locked sources**: every archive is checked against `source-checksums.sha256`; git deps check out commits from `source-git-locks.txt`.
+5. **Host tools, built libraries**: cmake/nasm/pkg-config come from the OS or MSYS2. Codecs are compiled static and linked into FFmpeg.
+6. **Packaging**: `7zz`/`7z` writes a flat archive with only `ffmpeg` and `ffprobe`.
+
+When changing a source version, verify the upstream release, download it over HTTPS, and update `source-checksums.sha256` or `source-git-locks.txt` in the same commit. Builds fail closed if a lock is missing or differs.
 
 ```bash
 python3 test-source-security.py
 ```
 
----
-
 ## Verification
 
-To verify that your build is indeed statically compiled and has no external Homebrew dependencies, check the dynamic linker references:
+**macOS** — only system libraries/frameworks, no Homebrew paths:
 
 ```bash
-# Apple Silicon
-otool -L bin/arm64/ffmpeg
-
-# Intel
-otool -L bin/x86_64/ffmpeg
+otool -L bin/macos/arm64/ffmpeg
+otool -L bin/macos/x64/ffmpeg
 ```
 
-The output should show references only to standard macOS system libraries and frameworks (e.g. `libSystem.B.dylib`, `/System/Library/Frameworks/...`) and absolutely **no paths** referencing `/opt/homebrew` or `/usr/local/lib`.
+**Linux** — glibc and other system libs are expected; no extra prefix paths:
+
+```bash
+ldd bin/linux/x64/ffmpeg
+```
+
+**Windows** — PE console binaries statically linked against MinGW/libc++. System DLLs such as `d3d11.dll` are expected:
+
+```text
+dumpbin /dependents bin\win\x64\ffmpeg.exe
+```
