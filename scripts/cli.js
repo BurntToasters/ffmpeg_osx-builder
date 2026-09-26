@@ -213,16 +213,20 @@ function findSevenZip() {
 
   const extra = [];
   if (process.platform === "win32") {
+    // MSYS2's p7zip installs /usr/bin/7z as a shell script; the real binary
+    // lives in usr\lib\p7zip.
+    const msysRoots = ["C:\\msys64", "D:\\msys64", "C:\\tools\\msys64"];
+    if (process.env.MSYS2_BASH) {
+      msysRoots.unshift(path.resolve(path.dirname(process.env.MSYS2_BASH), "..", ".."));
+    }
     extra.push(
       "C:\\Program Files\\7-Zip\\7z.exe",
       "C:\\Program Files (x86)\\7-Zip\\7z.exe",
-      "C:\\msys64\\usr\\bin\\7z.exe",
-      "D:\\msys64\\usr\\bin\\7z.exe",
-      "C:\\tools\\msys64\\usr\\bin\\7z.exe",
+      ...msysRoots.flatMap((root) => [
+        path.join(root, "usr", "lib", "p7zip", "7z.exe"),
+        path.join(root, "usr", "bin", "7z.exe"),
+      ]),
     );
-    if (process.env.MSYS2_BASH) {
-      extra.push(path.join(path.dirname(process.env.MSYS2_BASH), "7z.exe"));
-    }
   }
   for (const candidate of extra) {
     if (fileExists(candidate)) {
@@ -357,7 +361,14 @@ function packOne(targetOs, arch) {
   }
 
   const sevenZip = findSevenZip();
-  run(sevenZip, ["a", "-t7z", "-mx=9", archive, ...names], { cwd: directory });
+  const env = { ...process.env };
+  const p7zip = /^(.*)[\\/]usr[\\/]lib[\\/]p7zip[\\/]7z\.exe$/i.exec(sevenZip);
+  if (p7zip) {
+    // MSYS2's 7z.exe needs msys-2.0.dll and friends from <root>\usr\bin.
+    const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") || "PATH";
+    env[pathKey] = `${path.join(p7zip[1], "usr", "bin")}${path.delimiter}${env[pathKey] || ""}`;
+  }
+  run(sevenZip, ["a", "-t7z", "-mx=9", archive, ...names], { cwd: directory, env });
   console.log(`📦 Wrote ${path.relative(REPO_ROOT, archive)}`);
 }
 
