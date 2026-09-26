@@ -55,6 +55,9 @@ build_ffmpeg() {
     --prefix="${SOURCE}"
     --arch="$(ffmpeg_arch)"
     --cc="${CC}"
+    # FFmpeg links the programs with its C++ driver (LDXX) when C++ libs are
+    # enabled; its default is g++, which CLANGARM64 does not have.
+    --cxx="${CXX}"
     --extra-cflags="${extra_cflags}"
     --extra-ldflags="${extra_ldflags}"
   )
