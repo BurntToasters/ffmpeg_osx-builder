@@ -6,7 +6,7 @@
 - npm CLI: `build`, `build:<os>`, `build:<os>:<arch>`, `pack`, and `reset`.
 - `ffplay` is no longer built. Release archives are flat 7z files matching `ffmpeg_<os>_<arch>.7z`.
 - Merging `development` into `main` drafts a GitHub Release that attaches all six archives and uses this file as the notes.
-- Builder: Rosetta x64 runs `arch -x86_64 /bin/bash` (not arm64 Node); Windows zlib/`libz.a`, libvpx `generic-gnu` on ARM, and static MinGW/libc++ runtimes; Linux PIC + `--disable-autodetect` + fontconfig without libuuid.
+- Builder: Rosetta x64 runs `arch -x86_64 /bin/bash` (not arm64 Node); Windows zlib/`libz.a`, libvpx `arm64-win64-gcc` on ARM, and static MinGW/libc++ runtimes; Linux PIC + `--disable-autodetect` + fontconfig without libuuid.
 
 ## General Information:
 To comply with the GNU General Public License (GPL) version 3.0 (which governs the combined work due to statically linking GPL and LGPL-3.0 libraries), the full source code of all compiled components is made available or linked below.

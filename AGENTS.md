@@ -5,7 +5,7 @@ Edits and additions are allowed to be as detailed or not as the AGENT deems nece
 
 ## Build and Workspace Isolation
 - Compile dependencies into an isolated prefix (`$WORK_ROOT/sw`). Do not link against Homebrew, MacPorts, or distro media libraries.
-- Keep `PKG_CONFIG_LIBDIR` pointed only at the isolated prefix. CMake must set `CMAKE_PREFIX_PATH` to that prefix, `CMAKE_INSTALL_LIBDIR=lib`, `CMAKE_POSITION_INDEPENDENT_CODE=ON`, and `CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH=OFF`.
+- Keep `PKG_CONFIG_LIBDIR` pointed only at the isolated prefix. CMake must set `CMAKE_PREFIX_PATH` to that prefix, `CMAKE_INSTALL_LIBDIR=lib`, `CMAKE_POSITION_INDEPENDENT_CODE=ON`, and `CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH=OFF`. That flag also hides `PATH` from `find_program`, so `cmake_configure` passes the sanitized `PATH` as `CMAKE_PROGRAM_PATH` (otherwise CMake cannot find `make`, compilers, or nasm).
 - On macOS, pass `CMAKE_IGNORE_PATH` for Homebrew/`/usr/local` **lib and include** (not `bin` — host tools live there). On Linux, ignore `/usr/local` lib/include. FFmpeg is configured with `--disable-autodetect` plus explicit `--enable-*` for the libraries we built.
 - On a local Mac with **≥64 GiB** RAM, the builder may use a per-arch HFS ramdisk at `/Volumes/tempdisk-<arch>`. GitHub-hosted runners, `GITHUB_ACTIONS`, `FFMPEG_FORCE_DISK=1`, and machines under 64 GiB must use `./work/<os>-<arch>` or `$RUNNER_TEMP`.
 - Copy final binaries (`ffmpeg`, `ffprobe`, or the Windows `.exe` pair) to `./bin/<os>/<arch>` before tearing down the workspace. Then pack `./dist/ffmpeg_<os>_<arch>.7z`.
@@ -15,15 +15,20 @@ Edits and additions are allowed to be as detailed or not as the AGENT deems nece
 ## Platform specifics
 - **macOS**: `/usr/bin/clang`, VideoToolbox + neon on arm64, `-arch x86_64` on Rosetta x64. Extra link: `-liconv -lc++ -framework CoreText` (not `-lstdc++`). libiconv is built; gettext is not.
 - **Linux**: gcc, static `.a` deps, **dynamic glibc** (do not pass `-static`). `CFLAGS=-fPIC`, `configure --with-pic` for autotools deps. Skip libiconv (glibc). fontconfig uses `--with-libuuid=no` so `uuid-dev` is not required. Extra link: `-lstdc++ -lm -lpthread -ldl`. `setup:deb` is Debian/Ubuntu; Fedora/Arch are unsupported. Prefer `p7zip-full`; the `7zip` apt package is Ubuntu 24.04+ only.
-- **Windows**: MSYS2 `MINGW64`+gcc for x64, `CLANGARM64`+clang for arm64. zlib uses `./configure --static` (CMake would install `libzlib.a`, not `libz.a`). libvpx is `x86_64-win64-gcc` on x64 and `generic-gnu` on arm64. Skip fontconfig and enca; FFmpeg uses DirectWrite via libass. Link with `-static -static-libgcc -static-libstdc++` (MINGW64) or `-static -lc++` (CLANGARM64). Node must set `MSYS2_ARG_CONV_EXCL=*` when spawning `bash.exe`. Scripts are LF (`.gitattributes`).
+- **Windows**: MSYS2 `MINGW64`+gcc for x64, `CLANGARM64`+clang for arm64. zlib uses `./configure --static` (CMake would install `libzlib.a`, not `libz.a`). libvpx is `x86_64-win64-gcc` on x64 and `arm64-win64-gcc` on arm64, with `LD=$CC`. Skip fontconfig and enca; FFmpeg uses DirectWrite via libass. Link with `-static -static-libgcc -static-libstdc++` (MINGW64) or `-static -lc++` (CLANGARM64). Scripts are LF (`.gitattributes`).
+- **Windows paths**: never set `MSYS2_ARG_CONV_EXCL`. Native MINGW tools (curl, cmake, gcc) rely on MSYS2's automatic `/d/...` → `D:/...` argument conversion. CMake path arguments go through `native_path` (`cygpath -m`).
+- **Windows ARM64**: the MSYS2 runtime itself is emulated x86_64, so `uname -m` and `config.guess` report x86_64. Use `host_machine` (reads `MSYSTEM`), and pass `--build/--host=$MINGW_CHOST` to autotools and `--host` to x264 (`HOST_TRIPLET`). x265 uses `-DENABLE_ASSEMBLY=OFF` and opus `--disable-rtcd` on win-arm64.
+- **Windows static headers**: append `-DFRIBIDI_LIB_STATIC` and `-DKVZ_STATIC_LIB` to the `.pc` Cflags so consumers do not see `dllimport`. kvazaar also gets `LIBS=-lpthread`.
 
 ## Dependency and Cache Management
 - All downloads (tarballs and git checkouts) must use the local `./src_cache` directory.
 - When adding/modifying dependencies, support both the latest stable release (default) and the hardcoded fallback (via `--use-hardcoded`).
 - Host tools (cmake, nasm, autoconf, pkg-config, python3, gperf, 7-Zip) come from the OS, Homebrew, or MSYS2. Only libraries are built into the isolated prefix.
 - Local (non-CI) machines install those host tools with `npm run setup:mac`, `npm run setup:deb`, or `npm run setup:win`.
-- CMake 4 host tools need `CMAKE_POLICY_VERSION_MINIMUM=3.5` and `patch_legacy_cmake` (CMP0025/CMP0054 OLD→NEW) on ancient trees such as x265.
+- CMake 4 host tools need `CMAKE_POLICY_VERSION_MINIMUM=3.5` and `patch_legacy_cmake` (CMP0025/CMP0054 OLD→NEW) on ancient trees such as x265. CMP0025 NEW reports `AppleClang`, so x265's `STREQUAL "Clang"` check is patched to `MATCHES "Clang"`; otherwise macOS x265 silently drops all asm and fails to link. x265 3.6's host `/proc/cpuinfo` SVE/SVE2 probe is also removed so arm64 release binaries stay NEON-only (GitHub's Neoverse N2 runners have SVE2; many arm64 users do not).
 - Old C89 trees (theora, enca) need `-Wno-error=implicit-function-declaration`. vid.stab on arm64 must force SSE off. x265 must pass `-DENABLE_LIBNUMA=OFF`. OpenJPEG is library-only (`-DBUILD_CODEC=OFF`).
+- GCC 13+ dropped transitive standard includes: x265's `json11.cpp` gets `<cstdint>` and zimg's `zimg.cpp` gets `<exception>` via `prepend_include`.
+- NASM 3.x (Homebrew, MSYS2) moved `-Ox` from `nasm -hf` to `nasm -hO`. libaom < 3.14 rejects it, so `build_aom` backports upstream `6d2b7f71b9` into `aom_optimization.cmake`.
 
 ## Versioning
 - Release numbers follow the vendored FFmpeg tree. `package.json` `version`, `ffmpeg_src/RELEASE`, and the current `CHANGELOG.md` heading must stay the same (now `9.0.2`).

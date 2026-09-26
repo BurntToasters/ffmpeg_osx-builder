@@ -115,7 +115,7 @@ jobs:
 
       - name: Build and pack
         env:
-          MSYS2_BASH: ${{ runner.os == 'Windows' && format('{0}\\usr\\bin\\bash.exe', steps.msys2.outputs.msys2-location) || '' }}
+          MSYS2_BASH: ${{ runner.os == 'Windows' && format('{0}\usr\bin\bash.exe', steps.msys2.outputs.msys2-location) || '' }}
           WORK_ROOT: ${{ runner.temp }}/ffmpeg-build
         run: ${{ matrix.command }}
 

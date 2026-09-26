@@ -18,9 +18,43 @@ host_os_name() {
   case "$(uname -s)" in
     Darwin) echo macos ;;
     Linux) echo linux ;;
-    MINGW*|MSYS*|CYGWIN*) echo win ;;
+    MINGW*|MSYS*|CYGWIN*|CLANG*|UCRT*) echo win ;;
     *) echo unknown ;;
   esac
+}
+
+# MSYS2's own runtime is x86_64 even on Windows ARM64 (it runs emulated), so
+# uname -m reports x86_64 inside CLANGARM64. Trust MSYSTEM there instead.
+host_machine() {
+  if [ "$(host_os_name)" = "win" ]; then
+    case "${MSYSTEM:-}" in
+      CLANGARM64) echo aarch64 ; return ;;
+      MINGW64|UCRT64|CLANG64) echo x86_64 ; return ;;
+    esac
+  fi
+  uname -m
+}
+
+# Native Windows tools (MINGW cmake) need C:/... paths, not /c/... ones.
+native_path() {
+  if [ "${TARGET_OS:-}" = "win" ]; then
+    cygpath -m "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH=OFF also hides PATH from
+# find_program, so CMake cannot find make, compilers, nasm, or perl.
+# Hand it the (already sanitized) PATH as a program-only search path.
+cmake_program_path() {
+  local entry out=""
+  local IFS=:
+  for entry in ${PATH}; do
+    [ -n "${entry}" ] && [ -d "${entry}" ] || continue
+    out="${out:+${out};}$(native_path "${entry}")"
+  done
+  printf '%s\n' "${out}"
 }
 
 require_os() {
@@ -34,7 +68,7 @@ require_os() {
 
 require_arch() {
   local host
-  host=$(uname -m)
+  host=$(host_machine)
   case "${TARGET_ARCH}" in
     arm64)
       case "${host}" in
@@ -183,6 +217,8 @@ init_build() {
   SOURCE_GIT_LOCKS="${REPO_DIR}/source-git-locks.txt"
   BIN_OUT="${REPO_DIR}/bin/${TARGET_OS}/${TARGET_ARCH}"
   CMAKE_PLATFORM_ARGS=()
+  # GNU triplet for --build/--host; only set where config.guess is wrong (win).
+  HOST_TRIPLET=""
   FFMPEG_EXTRA_CFLAGS=()
   FFMPEG_EXTRA_LDFLAGS=()
   FFMPEG_EXTRA_LIBS=()
@@ -494,14 +530,17 @@ cmake_configure() {
       patch_legacy_cmake "${arg}/CMakeLists.txt"
     fi
   done
+  local prefix
+  prefix=$(native_path "${SOURCE}")
   cmake \
-    -DCMAKE_INSTALL_PREFIX="${SOURCE}" \
+    -DCMAKE_INSTALL_PREFIX="${prefix}" \
     -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=OFF \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    -DCMAKE_PREFIX_PATH="${SOURCE}" \
+    -DCMAKE_PREFIX_PATH="${prefix}" \
     -DCMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH=OFF \
+    -DCMAKE_PROGRAM_PATH="$(cmake_program_path)" \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     ${CMAKE_PLATFORM_ARGS[@]+"${CMAKE_PLATFORM_ARGS[@]}"} \
     "$@"

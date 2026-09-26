@@ -262,7 +262,6 @@ function msysLaunchEnv(baseEnv, msystem) {
     MSYSTEM: msystem,
     CHERE_INVOKING: "1",
     MSYS2_PATH_TYPE: "minimal",
-    MSYS2_ARG_CONV_EXCL: "*",
     SHELLOPTS: shellOpts,
   };
 }

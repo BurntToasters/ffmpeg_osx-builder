@@ -22,8 +22,9 @@ pacman -S --noconfirm --needed \
   xz \
   bzip2
 
-case "$(uname -m)" in
-  aarch64|arm64)
+# uname -m is x86_64 on Windows ARM64 too (MSYS2 runs emulated); use MSYSTEM.
+case "${MSYSTEM}" in
+  CLANGARM64)
     pacman -S --noconfirm --needed \
       mingw-w64-clang-aarch64-toolchain \
       mingw-w64-clang-aarch64-cmake \
