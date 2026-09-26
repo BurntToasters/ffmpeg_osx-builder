@@ -29,6 +29,12 @@ function hostOs() {
 }
 
 function hostArch() {
+  // x64 Node.js runs emulated on Windows ARM64 and then reports x64. The
+  // build itself happens in MSYS2 (CLANGARM64), so use the real CPU:
+  // PROCESSOR_IDENTIFIER stays "ARMv8 ..." even inside emulated processes.
+  if (process.platform === "win32" && /^ARM/i.test(process.env.PROCESSOR_IDENTIFIER || "")) {
+    return "arm64";
+  }
   const arch = os.arch();
   if (arch === "arm64") {
     return "arm64";
