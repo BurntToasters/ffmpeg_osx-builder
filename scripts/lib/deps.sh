@@ -7,16 +7,37 @@ run_make() {
 
 configure_static() {
   refresh_config_scripts
-  local pic=()
+  local extra=()
   if [ "${TARGET_OS}" = "linux" ]; then
-    pic+=(--with-pic)
+    extra+=(--with-pic)
+  fi
+  if [ -n "${HOST_TRIPLET}" ]; then
+    # MSYS2 convention (build == host == MINGW_CHOST): stops config.guess
+    # from reporting the emulated x86_64 MSYS2 runtime on Windows ARM64.
+    extra+=(--build="${HOST_TRIPLET}" --host="${HOST_TRIPLET}")
   fi
   ./configure --prefix="${SOURCE}" --disable-shared --enable-static \
-    ${pic[@]+"${pic[@]}"} "$@"
+    ${extra[@]+"${extra[@]}"} "$@"
 }
 
 legacy_cflags() {
   export CFLAGS="${CFLAGS:-} -Wno-error=implicit-function-declaration -Wno-implicit-function-declaration"
+}
+
+# Prepend a missing standard #include (GCC 13+ no longer pulls these in).
+prepend_include() {
+  local file=$1 header=$2
+  [ -f "${file}" ] || die "Missing ${file}"
+  grep -q "#include <${header}>" "${file}" && return 0
+  HDR="${header}" perl -0pi -e 's/\A/#include <$ENV{HDR}>\n/' "${file}"
+}
+
+# Static Windows consumers must not see __declspec(dllimport) declarations.
+add_pc_cflags() {
+  local pc="${SOURCE}/lib/pkgconfig/$1" flag=$2
+  [ -f "${pc}" ] || die "Missing ${pc}"
+  grep -q -- "${flag}" "${pc}" && return 0
+  FLAG="${flag}" perl -pi -e 's/^Cflags:/Cflags: $ENV{FLAG}/' "${pc}"
 }
 
 build_xz() {
@@ -81,9 +102,14 @@ build_lame() {
 build_x264() {
   prepare_git "x264" "${X264_TAG}" "https://code.videolan.org/videolan/x264.git" "x264"
   log "♻️ Compiling x264"
+  local host=()
+  if [ -n "${HOST_TRIPLET}" ]; then
+    host=(--host="${HOST_TRIPLET}")
+  fi
   (
     cd "${COMPILED}/x264"
-    ./configure --prefix="${SOURCE}" --disable-shared --enable-static --enable-pic
+    ./configure --prefix="${SOURCE}" --disable-shared --enable-static --enable-pic \
+      ${host[@]+"${host[@]}"}
     run_make
     make install-lib-static || true
   )
@@ -94,18 +120,38 @@ build_x265() {
   log "♻️ Compiling x265"
   rm -f "${SOURCE}/include/x265"*.h "${SOURCE}/lib/libx265.a"
   patch_legacy_cmake "${COMPILED}/x265/source/CMakeLists.txt"
+  # CMP0025 NEW (forced by CMake 4) reports AppleClang, which x265 3.x does
+  # not treat as Clang/GCC: it then skips every .S file but still references
+  # the NEON/x86 asm symbols. Accept any *Clang id.
+  perl -pi -e 's/if\(\$\{CMAKE_CXX_COMPILER_ID\} STREQUAL "Clang"\)/if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")/' \
+    "${COMPILED}/x265/source/CMakeLists.txt"
+  grep -q 'if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")' "${COMPILED}/x265/source/CMakeLists.txt" ||
+    die "x265 CMakeLists.txt no longer matches the AppleClang patch"
+  # x265 3.6 reads the *build* host's /proc/cpuinfo and, if SVE/SVE2 is there
+  # (GitHub's Neoverse N2 arm64 runners), compiles everything with
+  # -march=armv8-a+sve2 and hard-codes SVE in cpu_detect(). That binary
+  # SIGILLs on NEON-only arm64 (Graviton2, Altra, Raspberry Pi). Stay on NEON.
+  perl -pi -e 's/^\s*find_package\(SVE2?\)\s*$//' "${COMPILED}/x265/source/CMakeLists.txt"
+  prepend_include "${COMPILED}/x265/source/dynamicHDR10/json11/json11.cpp" cstdint
+
+  # x265's aarch64 asm is ELF/Mach-O only; MSYS2 builds it with asm off.
+  local asm=()
+  if [ "${TARGET_OS}-${TARGET_ARCH}" = "win-arm64" ]; then
+    asm=(-DENABLE_ASSEMBLY=OFF)
+  fi
 
   (
     cd "${COMPILED}/x265/source"
     cmake_configure -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=NO \
-      -DEXPORT_C_API=NO -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF .
+      -DEXPORT_C_API=NO -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF ${asm[@]+"${asm[@]}"} .
     make -j "${JOBS}"
     mv libx265.a libx265_main12.a
     make clean-generated || true
     rm -f CMakeCache.txt
 
     cmake_configure -DHIGH_BIT_DEPTH=ON -DMAIN10=ON -DENABLE_HDR10_PLUS=ON \
-      -DENABLE_SHARED=NO -DEXPORT_C_API=NO -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF .
+      -DENABLE_SHARED=NO -DEXPORT_C_API=NO -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF \
+      ${asm[@]+"${asm[@]}"} .
     make -j "${JOBS}"
     mv libx265.a libx265_main10.a
     make clean-generated || true
@@ -119,7 +165,7 @@ build_x265() {
     fi
     cmake_configure -DEXTRA_LIB="x265_main10.a;x265_main12.a" \
       -DEXTRA_LINK_FLAGS="${extra_link}" -DLINKED_10BIT=ON -DLINKED_12BIT=ON \
-      -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF .
+      -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF ${asm[@]+"${asm[@]}"} .
     make clean || true
     make -j "${JOBS}"
     mv libx265.a libx265_main.a
@@ -134,13 +180,17 @@ build_vpx() {
   local target_flag=()
   case "${TARGET_OS}-${TARGET_ARCH}" in
     win-x64) target_flag=(--target=x86_64-win64-gcc) ;;
-    win-arm64) target_flag=(--target=generic-gnu) ;;
+    win-arm64) target_flag=(--target=arm64-win64-gcc) ;;
   esac
   (
     cd "${COMPILED}/libvpx"
+    if [ "${TARGET_OS}" = "win" ]; then
+      # libvpx links with "${CROSS}gcc" by default; CLANGARM64 has no gcc.
+      export LD="${CC}"
+    fi
     ./configure --prefix="${SOURCE}" --enable-vp8 --enable-postproc \
       --enable-vp9-postproc --enable-vp9-highbitdepth --disable-examples \
-      --disable-docs --enable-multi-res-encoding --disable-unit-tests \
+      --disable-tools --disable-docs --enable-multi-res-encoding --disable-unit-tests \
       --enable-pic --disable-shared ${target_flag[@]+"${target_flag[@]}"}
     run_make
   )
@@ -200,6 +250,9 @@ build_fribidi() {
     configure_static --disable-silent-rules --disable-debug --disable-dependency-tracking
     run_make
   )
+  if [ "${TARGET_OS}" = "win" ]; then
+    add_pc_cflags fribidi.pc -DFRIBIDI_LIB_STATIC
+  fi
 }
 
 build_freetype() {
@@ -257,9 +310,14 @@ build_opus() {
     "https://downloads.xiph.org/releases/opus/opus-${OPUS_VER}.tar.gz" \
     "opus-${OPUS_VER}"
   log "♻️ Compiling opus"
+  local extra=()
+  if [ "${TARGET_OS}-${TARGET_ARCH}" = "win-arm64" ]; then
+    # celt/arm/armcpu.c has no MinGW CPU detection; NEON is baseline on arm64.
+    extra+=(--disable-rtcd)
+  fi
   (
     cd "${COMPILED}/opus-${OPUS_VER}"
-    configure_static
+    configure_static ${extra[@]+"${extra[@]}"}
     run_make
   )
 }
@@ -357,6 +415,12 @@ build_aom() {
   fi
   (
     cd "${COMPILED}/aom"
+    # NASM 3.x moved -Ox from `nasm -hf` to `nasm -hO`; backport upstream
+    # aom 6d2b7f71b9 (in v3.14+) so Homebrew/MSYS2 NASM 3 passes test_nasm.
+    perl -pi -e 's/^(\s*)if\(NOT "\$\{nasm_helptext\}" MATCHES "-Ox"\)/$1execute_process(COMMAND \${CMAKE_ASM_NASM_COMPILER} -hO OUTPUT_VARIABLE nasm_helptext_o ERROR_QUIET)\n$1if(NOT "\${nasm_helptext}\${nasm_helptext_o}" MATCHES "-Ox")/' \
+      build/cmake/aom_optimization.cmake
+    grep -q 'nasm_helptext_o' build/cmake/aom_optimization.cmake ||
+      die "libaom aom_optimization.cmake no longer matches the NASM 3 patch"
     rm -rf aom_build
     mkdir aom_build
     cd aom_build
@@ -389,6 +453,7 @@ build_zimg() {
   log "♻️ Compiling zimg"
   (
     cd "${COMPILED}/zimg-release-${ZIMG_VER}"
+    prepend_include src/zimg/api/zimg.cpp exception
     ./autogen.sh
     configure_static
     run_make
@@ -400,7 +465,7 @@ build_svtav1() {
   log "♻️ Compiling SVT-AV1"
   (
     cd "${COMPILED}/SVT-AV1"
-    cmake_configure -DBUILD_DEC=OFF -DLIBTYPE=STATIC -DENABLE_SHARED=OFF \
+    cmake_configure -DBUILD_DEC=OFF -DBUILD_APPS=OFF -DLIBTYPE=STATIC -DENABLE_SHARED=OFF \
       -DENABLE_STATIC=ON .
     run_make
   )
@@ -411,14 +476,22 @@ build_kvazaar() {
     "https://github.com/ultravideo/kvazaar/archive/refs/tags/v${KVAZAAR_VER}.tar.gz" \
     "kvazaar-${KVAZAAR_VER}"
   log "♻️ Compiling kvazaar"
+  local extra=()
+  if [ "${TARGET_OS}" = "win" ]; then
+    # clang's -pthread does not pull in winpthreads on MinGW (MSYS2/BtbN fix).
+    extra+=(LIBS=-lpthread)
+  fi
   (
     cd "${COMPILED}/kvazaar-${KVAZAAR_VER}"
     if [ -f ./autogen.sh ]; then
       sh ./autogen.sh
     fi
-    configure_static
+    configure_static ${extra[@]+"${extra[@]}"}
     run_make
   )
+  if [ "${TARGET_OS}" = "win" ]; then
+    add_pc_cflags kvazaar.pc -DKVZ_STATIC_LIB
+  fi
 }
 
 build_udfread() {

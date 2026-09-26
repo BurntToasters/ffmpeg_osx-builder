@@ -6,7 +6,8 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "${SCRIPT_DIR}/../lib/common.sh"
 
 export FFMPEG_BUILD_OS="${FFMPEG_BUILD_OS:-win}"
-case "$(uname -m)" in
+# host_machine, not uname -m: MSYS2 reports x86_64 on Windows ARM64.
+case "$(host_machine)" in
   arm64|aarch64) export FFMPEG_BUILD_ARCH="${FFMPEG_BUILD_ARCH:-arm64}" ;;
   *) export FFMPEG_BUILD_ARCH="${FFMPEG_BUILD_ARCH:-x64}" ;;
 esac
@@ -33,8 +34,18 @@ if [ -z "${MINGW_PREFIX:-}" ]; then
   fi
   export MINGW_PREFIX
 fi
+if [ -z "${MINGW_CHOST:-}" ]; then
+  if [ "${MSYSTEM}" = "CLANGARM64" ]; then
+    MINGW_CHOST=aarch64-w64-mingw32
+  else
+    MINGW_CHOST=x86_64-w64-mingw32
+  fi
+fi
+HOST_TRIPLET="${MINGW_CHOST}"
 
-export MSYS2_ARG_CONV_EXCL="*"
+# Leave MSYS2's automatic POSIX->Windows argument conversion on: native
+# MINGW tools (curl, cmake, gcc) cannot open /c/... paths themselves.
+unset MSYS2_ARG_CONV_EXCL || true
 export PATH="${MINGW_PREFIX}/bin:/usr/bin:/bin:${PATH}"
 
 require_host_tools
