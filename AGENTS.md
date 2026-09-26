@@ -14,14 +14,14 @@ Edits and additions are allowed to be as detailed or not as the AGENT deems nece
 
 ## Platform specifics
 - **macOS**: `/usr/bin/clang`, VideoToolbox + neon on arm64, `-arch x86_64` on Rosetta x64. Extra link: `-liconv -lc++ -framework CoreText` (not `-lstdc++`). libiconv is built; gettext is not.
-- **Linux**: gcc, static `.a` deps, **dynamic glibc** (do not pass `-static`). `CFLAGS=-fPIC`, `configure --with-pic` for autotools deps. Skip libiconv (glibc). fontconfig uses `--with-libuuid=no` so `uuid-dev` is not required. Extra link: `-lstdc++ -lm -lpthread -ldl`. `setup:deb` is Debian/Ubuntu; Fedora/Arch are unsupported. Prefer `p7zip-full`; the `7zip` apt package is Ubuntu 24.04+ only.
-- **Windows**: MSYS2 `MINGW64`+gcc for x64, `CLANGARM64`+clang for arm64. zlib uses `./configure --static` (CMake would install `libzlib.a`, not `libz.a`). libvpx is `x86_64-win64-gcc` on x64 and `arm64-win64-gcc` on arm64, with `LD=$CC`. Skip fontconfig and enca; FFmpeg uses DirectWrite via libass. Link with `-static -static-libgcc -static-libstdc++` (MINGW64) or `-static -lc++` (CLANGARM64). Scripts are LF (`.gitattributes`).
+- **Linux**: gcc, static `.a` deps, **dynamic glibc** (do not pass `-static`). `CFLAGS=-fPIC`, `configure --with-pic` for autotools deps. Skip libiconv (glibc). fontconfig uses `--with-libuuid=no` so `uuid-dev` is not required, and is configured with `--sysconfdir=/etc --localstatedir=/var` so the static lib reads the distro's `/etc/fonts` at runtime (only lib/headers/.pc are installed). libass needs `--enable-fontconfig` on Linux (it has no other font provider there). Extra link: `-lstdc++ -lm -lpthread -ldl`. `setup:deb` is Debian/Ubuntu; Fedora/Arch are unsupported. Prefer `p7zip-full`; the `7zip` apt package is Ubuntu 24.04+ only.
+- **Windows**: MSYS2 `MINGW64`+gcc for x64, `CLANGARM64`+clang for arm64. zlib uses `./configure --static` (CMake would install `libzlib.a`, not `libz.a`). libvpx is `x86_64-win64-gcc` on x64 and `arm64-win64-gcc` on arm64, with `LD=$CC`. Skip fontconfig and enca; FFmpeg uses DirectWrite via libass. Link with `-static -static-libgcc -static-libstdc++` (MINGW64) or `-static -lc++` (CLANGARM64); CLANGARM64 copies `libc++.a` to `$SOURCE/lib/libstdc++.a` because FFmpeg's snappy check and `zimg.pc` hard-code `-lstdc++`. `cli.js` must not pass `SHELLOPTS`/`BASHOPTS` to `bash.exe` (bash re-exports them, leaking `set -u` into every `./configure`). Scripts are LF (`.gitattributes`).
 - **Windows paths**: never set `MSYS2_ARG_CONV_EXCL`. Native MINGW tools (curl, cmake, gcc) rely on MSYS2's automatic `/d/...` → `D:/...` argument conversion. CMake path arguments go through `native_path` (`cygpath -m`).
 - **Windows ARM64**: the MSYS2 runtime itself is emulated x86_64, so `uname -m` and `config.guess` report x86_64. Use `host_machine` (reads `MSYSTEM`), and pass `--build/--host=$MINGW_CHOST` to autotools and `--host` to x264 (`HOST_TRIPLET`). x265 uses `-DENABLE_ASSEMBLY=OFF` and opus `--disable-rtcd` on win-arm64.
 - **Windows static headers**: append `-DFRIBIDI_LIB_STATIC` and `-DKVZ_STATIC_LIB` to the `.pc` Cflags so consumers do not see `dllimport`. kvazaar also gets `LIBS=-lpthread`.
 
 ## Dependency and Cache Management
-- All downloads (tarballs and git checkouts) must use the local `./src_cache` directory.
+- All downloads (tarballs and git checkouts) must use the local `./src_cache` directory. Git checkouts disable `maintenance.auto`/`gc.auto`, because a detached `git maintenance` races the `cp -R` into the workspace.
 - When adding/modifying dependencies, support both the latest stable release (default) and the hardcoded fallback (via `--use-hardcoded`).
 - Host tools (cmake, nasm, autoconf, pkg-config, python3, gperf, 7-Zip) come from the OS, Homebrew, or MSYS2. Only libraries are built into the isolated prefix.
 - Local (non-CI) machines install those host tools with `npm run setup:mac`, `npm run setup:deb`, or `npm run setup:win`.
@@ -36,4 +36,5 @@ Edits and additions are allowed to be as detailed or not as the AGENT deems nece
 
 ## Branching
 - Feature work happens on `development`.
-- Merging into `main` is the only trigger for the 6-way native compile matrix (`macos-15` arm64 + Rosetta x64, `ubuntu-24.04`, `ubuntu-24.04-arm`, `windows-latest` MINGW64, `windows-11-arm` CLANGARM64) and the draft GitHub Release.
+- Merging into `main` triggers the 6-way native compile matrix (`macos-15` arm64 + Rosetta x64, `ubuntu-24.04`, `ubuntu-24.04-arm`, `windows-latest` MINGW64, `windows-11-arm` CLANGARM64) and the draft GitHub Release. `gh workflow run release.yml --ref development` runs the same matrix on `development` without releasing.
+- `ffmpeg_src/` must be tracked in full (never gitignore it). After rebasing FFmpeg, compare `git ls-files ffmpeg_src` against the upstream tag; FFmpeg's own `.gitignore` hides a few reference files (e.g. `tests/ref/fate/*_g`) that need `git add -f`.

@@ -273,11 +273,24 @@ build_fontconfig() {
     "https://www.freedesktop.org/software/fontconfig/release/fontconfig-${FONTCONFIG_VER}.tar.gz" \
     "fontconfig-${FONTCONFIG_VER}"
   log "♻️ Compiling fontconfig"
-  local extra=(--enable-iconv --disable-libxml2 --disable-dependency-tracking --disable-silent-rules --disable-nls --disable-docs --with-libuuid=no)
+  local extra=(--enable-iconv --disable-libxml2 --disable-dependency-tracking --disable-silent-rules --disable-nls --disable-docs --with-libuuid=no --disable-cache-build)
+  if [ "${TARGET_OS}" = "linux" ]; then
+    # Bake the distro's config/cache locations into the static lib; the
+    # default (${SOURCE}/etc/fonts) only exists on the build machine.
+    extra+=(--sysconfdir=/etc --localstatedir=/var --with-templatedir=/usr/share/fontconfig/conf.avail)
+  fi
   (
     cd "${COMPILED}/fontconfig-${FONTCONFIG_VER}"
     configure_static "${extra[@]}"
-    run_make
+    make -j "${JOBS}"
+    if [ "${TARGET_OS}" = "linux" ]; then
+      # Install only the library, headers and .pc; do not touch /etc or /var.
+      make -C fontconfig install
+      make -C src install
+      make install-pkgconfigDATA
+    else
+      make install
+    fi
   )
 }
 
@@ -298,9 +311,17 @@ build_libass() {
     "https://github.com/libass/libass/releases/download/${LIBASS_VER}/libass-${LIBASS_VER}.tar.xz" \
     "libass-${LIBASS_VER}"
   log "♻️ Compiling libass"
+  # libass needs a system font provider: CoreText (macOS), DirectWrite
+  # (Windows) or fontconfig (Linux). Only macOS/Windows can skip fontconfig.
+  local extra=()
+  if [ "${TARGET_OS}" = "linux" ]; then
+    extra+=(--enable-fontconfig)
+  else
+    extra+=(--disable-fontconfig)
+  fi
   (
     cd "${COMPILED}/libass-${LIBASS_VER}"
-    configure_static --disable-fontconfig
+    configure_static ${extra[@]+"${extra[@]}"}
     run_make
   )
 }

@@ -57,6 +57,14 @@ isolate_env
 export PATH="${SOURCE}/bin:${MINGW_PREFIX}/bin:/usr/bin:/bin"
 
 if [ "${MSYSTEM}" = "CLANGARM64" ]; then
+  # FFmpeg's libsnappy check and zimg.pc hard-code -lstdc++, but the LLVM
+  # MinGW toolchain only ships libc++. Alias it inside the isolated prefix.
+  [ -f "${MINGW_PREFIX}/lib/libc++.a" ] || die "Missing ${MINGW_PREFIX}/lib/libc++.a"
+  mkdir -p "${SOURCE}/lib"
+  cp "${MINGW_PREFIX}/lib/libc++.a" "${SOURCE}/lib/libstdc++.a"
+fi
+
+if [ "${MSYSTEM}" = "CLANGARM64" ]; then
   export CC="${CC:-clang}"
   export CXX="${CXX:-clang++}"
   FFMPEG_EXTRA_LIBS=(-lc++)

@@ -14,7 +14,8 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    # Pushes to main build and release. workflow_dispatch builds any branch
+    # (e.g. development) so fixes can be verified before merging.
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 360

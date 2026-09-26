@@ -256,14 +256,19 @@ function resolveWorkRoot(targetOs) {
 }
 
 function msysLaunchEnv(baseEnv, msystem) {
-  const shellOpts = baseEnv.SHELLOPTS ? `${baseEnv.SHELLOPTS}:igncr` : "igncr";
-  return {
+  const env = {
     ...baseEnv,
     MSYSTEM: msystem,
     CHERE_INVOKING: "1",
     MSYS2_PATH_TYPE: "minimal",
-    SHELLOPTS: shellOpts,
   };
+  // Never hand bash SHELLOPTS/BASHOPTS via the environment: bash then keeps
+  // them exported, so `set -euo pipefail` leaks nounset into every child
+  // ./configure (`_as_can_reexec: unbound variable`). Scripts are LF-only
+  // (.gitattributes), so igncr is not needed.
+  delete env.SHELLOPTS;
+  delete env.BASHOPTS;
+  return env;
 }
 
 function runBuild(targetOs, arch, useHardcoded, mode) {

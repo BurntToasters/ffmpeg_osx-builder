@@ -66,6 +66,7 @@ examples/
 /work/
 /dist/
 /node_modules/
-/ffmpeg_src/
+# ffmpeg_src/ is the vendored FFmpeg tree and must be tracked in full. Do not
+# ignore it: new upstream files would silently stay out of git and CI.
 /examples/_extracted/
 .DS_Store

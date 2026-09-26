@@ -1,6 +1,9 @@
 # Shared helpers for native FFmpeg builds. Requires bash.
 
 set -euo pipefail
+# If SHELLOPTS/BASHOPTS came in via the environment, bash re-exports them with
+# our errexit/nounset/pipefail, which breaks every autoconf ./configure.
+export -n SHELLOPTS BASHOPTS 2>/dev/null || true
 
 LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SCRIPTS_DIR=$(cd "${LIB_DIR}/.." && pwd)
@@ -484,16 +487,22 @@ prepare_git() {
   expected_commit=$(expected_git_commit "${name}" "${tag}")
 
   log "📥 Preparing ${name} (git ref ${tag})..."
-  if [ ! -d "${SRC_CACHE}/${name}" ]; then
-    git -c core.longpaths=true clone "${url}" "${SRC_CACHE}/${name}"
+  # Recent git runs `git maintenance --auto` detached after fetch; it creates
+  # and deletes .git/objects/maintenance.lock while cp -R below is copying.
+  local repo="${SRC_CACHE}/${name}"
+  local nogc=(-c maintenance.auto=false -c gc.auto=0 -c core.longpaths=true)
+  if [ ! -d "${repo}" ]; then
+    git "${nogc[@]}" clone "${url}" "${repo}"
   else
-    git -C "${SRC_CACHE}/${name}" remote set-url origin "${url}"
+    git "${nogc[@]}" -C "${repo}" remote set-url origin "${url}"
   fi
+  git -C "${repo}" config maintenance.auto false
+  git -C "${repo}" config gc.auto 0
 
-  git -C "${SRC_CACHE}/${name}" fetch --all --tags --prune
-  git -C "${SRC_CACHE}/${name}" checkout --detach "${expected_commit}"
+  git "${nogc[@]}" -C "${repo}" fetch --all --tags --prune
+  git "${nogc[@]}" -C "${repo}" checkout --detach "${expected_commit}"
   local actual_commit
-  actual_commit=$(git -C "${SRC_CACHE}/${name}" rev-parse HEAD)
+  actual_commit=$(git -C "${repo}" rev-parse HEAD)
   if [ "${actual_commit}" != "${expected_commit}" ]; then
     die "Git source lock mismatch for ${name}: expected ${expected_commit}, got ${actual_commit}"
   fi
