@@ -70,6 +70,10 @@ build_ffmpeg() {
 
   (
     cd "${COMPILED}/ffmpeg"
+    # ffbuild/version.sh runs `git describe`; when the workspace is ./work
+    # inside this repo it would stamp the builder's tag (e.g. v9.0-3-gXXXX)
+    # instead of ffmpeg_src/RELEASE. Keep git from looking above COMPILED.
+    export GIT_CEILING_DIRECTORIES="${COMPILED}"
     ./configure \
       "${config_args[@]}" \
       "${FFMPEG_COMMON_FLAGS[@]}" \
