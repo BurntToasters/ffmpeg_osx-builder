@@ -40,6 +40,37 @@ add_pc_cflags() {
   FLAG="${flag}" perl -pi -e 's/^Cflags:/Cflags: $ENV{FLAG}/' "${pc}"
 }
 
+# Append static-link dependencies to a .pc Libs.private line.
+add_pc_libs_private() {
+  local pc="${SOURCE}/lib/pkgconfig/$1" libs=$2
+  [ -f "${pc}" ] || die "Missing ${pc}"
+  grep -q -- "Libs.private:.* ${libs}\$" "${pc}" && return 0
+  if grep -q '^Libs.private:' "${pc}"; then
+    LIBS_ADD="${libs}" perl -pi -e 's/^(Libs\.private:.*)$/$1 $ENV{LIBS_ADD}/' "${pc}"
+  else
+    printf 'Libs.private: %s\n' "${libs}" >> "${pc}"
+  fi
+}
+
+# Replace a .pc Libs.private line (or add one).
+set_pc_libs_private() {
+  local pc="${SOURCE}/lib/pkgconfig/$1" libs=$2
+  [ -f "${pc}" ] || die "Missing ${pc}"
+  perl -ni -e 'print unless /^Libs\.private:/' "${pc}"
+  printf 'Libs.private: %s\n' "${libs}" >> "${pc}"
+}
+
+# C++ runtime for static links driven by the C compiler (FFmpeg's configure
+# tests and final link use $CC). MSYS2's libc++.a bundles libc++abi but not
+# libunwind.
+cxx_runtime_libs() {
+  if [ "${TARGET_OS}" = "win" ] && [ "${MSYSTEM:-}" = "CLANGARM64" ]; then
+    echo "-lc++ -lunwind -lpthread"
+  elif [ "${TARGET_OS}" = "win" ]; then
+    echo "-lstdc++ -lpthread"
+  fi
+}
+
 build_xz() {
   prepare_tarball "xz" "${XZ_VER}" \
     "https://github.com/tukaani-project/xz/releases/download/v${XZ_VER}/xz-${XZ_VER}.tar.gz" "xz"
@@ -174,6 +205,12 @@ build_x265() {
     merge_static_libs libx265.a libx265_main.a libx265_main10.a libx265_main12.a
     make install
   )
+  if [ "${TARGET_OS}" = "win" ]; then
+    # x265.pc copies CMake's implicit C++ link libs, which on MinGW GCC include
+    # -lgcc_s (libgcc_s.a there is the libgcc_s_seh-1.dll import lib). Pin the
+    # static C++ runtime instead, as BtbN/FFmpeg-Builds does.
+    set_pc_libs_private x265.pc "$(cxx_runtime_libs)"
+  fi
 }
 
 build_vpx() {
@@ -306,6 +343,11 @@ build_harfbuzz() {
     configure_static
     run_make
   )
+  if [ "${TARGET_OS}" = "win" ]; then
+    # harfbuzz is C++ and its autotools .pc lists neither the C++ runtime nor
+    # winpthreads, so FFmpeg's hb_buffer_create link test fails on MinGW.
+    add_pc_libs_private harfbuzz.pc "$(cxx_runtime_libs)"
+  fi
 }
 
 build_libass() {
@@ -483,7 +525,12 @@ build_zimg() {
     cd "${COMPILED}/zimg-release-${ZIMG_VER}"
     prepend_include src/zimg/api/zimg.cpp exception
     ./autogen.sh
-    configure_static
+    local stl=()
+    if [ "${TARGET_OS}" = "win" ]; then
+      # zimg.pc defaults to Libs.private: -lstdc++ (wrong runtime on LLVM MinGW).
+      stl=(STL_LIBS="$(cxx_runtime_libs)")
+    fi
+    configure_static ${stl[@]+"${stl[@]}"}
     run_make
   )
 }

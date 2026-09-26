@@ -19,6 +19,7 @@ Edits and additions are allowed to be as detailed or not as the AGENT deems nece
 - **Windows paths**: never set `MSYS2_ARG_CONV_EXCL`. Native MINGW tools (curl, cmake, gcc) rely on MSYS2's automatic `/d/...` → `D:/...` argument conversion. CMake path arguments go through `native_path` (`cygpath -m`).
 - **Windows ARM64**: the MSYS2 runtime itself is emulated x86_64, so `uname -m` and `config.guess` report x86_64. Use `host_machine` (reads `MSYSTEM`), and pass `--build/--host=$MINGW_CHOST` to autotools and `--host` to x264 (`HOST_TRIPLET`). x265 uses `-DENABLE_ASSEMBLY=OFF` and opus `--disable-rtcd` on win-arm64.
 - **Windows static headers**: append `-DFRIBIDI_LIB_STATIC` and `-DKVZ_STATIC_LIB` to the `.pc` Cflags so consumers do not see `dllimport`. kvazaar also gets `LIBS=-lpthread`.
+- **Windows C++ deps**: FFmpeg's configure link-tests with the C driver, so C++ static libs need the runtime in their `.pc`. `cxx_runtime_libs` is `-lstdc++ -lpthread` (MINGW64) or `-lc++ -lunwind -lpthread` (CLANGARM64; MSYS2's `libc++.a` bundles libc++abi, not libunwind). harfbuzz gets it appended, zimg gets it as `STL_LIBS`, and x265's `Libs.private` is replaced (CMake's implicit list contains `-lgcc_s`, a DLL import lib on MinGW).
 
 ## Dependency and Cache Management
 - All downloads (tarballs and git checkouts) must use the local `./src_cache` directory. Git checkouts disable `maintenance.auto`/`gc.auto`, because a detached `git maintenance` races the `cp -R` into the workspace.
@@ -29,6 +30,10 @@ Edits and additions are allowed to be as detailed or not as the AGENT deems nece
 - Old C89 trees (theora, enca) need `-Wno-error=implicit-function-declaration`. vid.stab on arm64 must force SSE off. x265 must pass `-DENABLE_LIBNUMA=OFF`. OpenJPEG is library-only (`-DBUILD_CODEC=OFF`).
 - GCC 13+ dropped transitive standard includes: x265's `json11.cpp` gets `<cstdint>` and zimg's `zimg.cpp` gets `<exception>` via `prepend_include`.
 - NASM 3.x (Homebrew, MSYS2) moved `-Ox` from `nasm -hf` to `nasm -hO`. libaom < 3.14 rejects it, so `build_aom` backports upstream `6d2b7f71b9` into `aom_optimization.cmake`.
+- Never build libaom with `CONFIG_RUNTIME_CPU_DETECT=0`: aom 3.9 then calls its SVE/SVE2 code unconditionally and SIGILLs on Apple Silicon and NEON-only arm64.
+- Any build script that exports `CFLAGS`/`CXXFLAGS` must include `-O2`, because a set `CFLAGS` replaces autoconf's default `-g -O2`. Windows also pins `-std=gnu17` (MSYS2 GCC 15+ defaults to C23, which breaks K&R declarations in libiconv) and `-Wno-error=incompatible-pointer-types` on GCC.
+- lame is built with `--disable-frontend`; only libmp3lame is linked, and the frontend picks up host termcap on MSYS2.
+- `scripts/smoke-test.sh <os> <arch>` runs after every CI build: it rejects non-system dylibs/.so/DLLs and runs each external encoder. Run it locally after changing a recipe.
 
 ## Versioning
 - Release numbers follow the vendored FFmpeg tree. `package.json` `version`, `ffmpeg_src/RELEASE`, and the current `CHANGELOG.md` heading must stay the same (now `9.0.2`).

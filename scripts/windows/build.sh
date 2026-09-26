@@ -67,7 +67,8 @@ fi
 if [ "${MSYSTEM}" = "CLANGARM64" ]; then
   export CC="${CC:-clang}"
   export CXX="${CXX:-clang++}"
-  FFMPEG_EXTRA_LIBS=(-lc++)
+  # MSYS2 libc++.a bundles libc++abi but not libunwind.
+  FFMPEG_EXTRA_LIBS=(-lc++ -lunwind)
   FFMPEG_EXTRA_LDFLAGS=(-static)
 else
   export CC="${CC:-gcc}"
