@@ -75,6 +75,19 @@ else
   FFMPEG_EXTRA_LIBS=(-lstdc++)
   FFMPEG_EXTRA_LDFLAGS=(-static -static-libgcc -static-libstdc++)
 fi
+# MSYS2 GCC 15+ defaults to C23, where K&R declarations such as libiconv's
+# `extern size_t mbrtowc ();` become conflicting prototypes. Pin gnu17 for C
+# deps (the Linux runners' GCC 13 default); projects that need a newer
+# standard pass their own -std= after CFLAGS.
+C_STD_FLAGS="-std=gnu17"
+if [ "${MSYSTEM}" != "CLANGARM64" ]; then
+  # GCC 14+ also made incompatible-pointer-types an error (clang and the Linux
+  # runners' GCC 13 only warn); old C deps such as lame/theora trip it.
+  C_STD_FLAGS="${C_STD_FLAGS} -Wno-error=incompatible-pointer-types"
+fi
+# Setting CFLAGS replaces autoconf's default "-g -O2", so keep -O2 explicit.
+export CFLAGS="-O2 ${C_STD_FLAGS} ${CFLAGS:-}"
+export CXXFLAGS="-O2 ${CXXFLAGS:-}"
 export CPPFLAGS="-I${SOURCE}/include"
 export LDFLAGS="-L${SOURCE}/lib"
 CMAKE_PLATFORM_ARGS=(-G "MSYS Makefiles")

@@ -9,7 +9,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  # Pushes to a branch queue behind each other; manual verification runs
+  # (workflow_dispatch) each get their own group so they never wait.
+  group: ${{ github.event_name == 'push' && format('release-{0}', github.ref) || format('verify-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -26,23 +28,29 @@ jobs:
           - os: macos-15
             target: macos-arm64
             command: npm run build:mac:arm64
+            smoke: macos arm64
           - os: macos-15
             target: macos-x64
             command: npm run build:mac:x64
+            smoke: macos x64
             rosetta: true
           - os: ubuntu-24.04
             target: linux-x64
             command: npm run build:linux:x64
+            smoke: linux x64
           - os: ubuntu-24.04-arm
             target: linux-arm64
             command: npm run build:linux:arm64
+            smoke: linux arm64
           - os: windows-latest
             target: win-x64
             command: npm run build:win:x64
+            smoke: win x64
             msystem: MINGW64
           - os: windows-11-arm
             target: win-arm64
             command: npm run build:win:arm64
+            smoke: win arm64
             msystem: CLANGARM64
 
     steps:
@@ -119,6 +127,15 @@ jobs:
           MSYS2_BASH: ${{ runner.os == 'Windows' && format('{0}\usr\bin\bash.exe', steps.msys2.outputs.msys2-location) || '' }}
           WORK_ROOT: ${{ runner.temp }}/ffmpeg-build
         run: ${{ matrix.command }}
+
+      - name: Smoke test
+        if: runner.os != 'Windows'
+        run: bash scripts/smoke-test.sh ${{ matrix.smoke }}
+
+      - name: Smoke test (MSYS2)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash scripts/smoke-test.sh ${{ matrix.smoke }}
 
       - name: Upload archive
         uses: actions/upload-artifact@v4

@@ -94,7 +94,9 @@ build_lame() {
   log "♻️ Compiling LAME"
   (
     cd "${COMPILED}/lame"
-    configure_static
+    # Only libmp3lame is needed. The lame(.exe) frontend picks up the host's
+    # termcap/ncurses (outside the isolated prefix) and fails to link on MSYS2.
+    configure_static --disable-frontend
     run_make
   )
 }
@@ -408,6 +410,9 @@ build_snappy() {
   log "♻️ Compiling snappy"
   (
     cd "${COMPILED}/snappy"
+    # snappy adds -Werror for any Clang; newer MSYS2/Homebrew clang releases
+    # add warnings that then fail the build. Keep the warnings, drop -Werror.
+    perl -pi -e 's/^(\s*set\(CMAKE_CXX_FLAGS "\$\{CMAKE_CXX_FLAGS\}) -Werror"\)/$1")/' CMakeLists.txt
     cmake_configure -DENABLE_SHARED=OFF -DSNAPPY_BUILD_TESTS=OFF \
       -DSNAPPY_BUILD_BENCHMARKS=OFF .
     run_make
@@ -430,10 +435,12 @@ build_openjpeg() {
 build_aom() {
   prepare_git "aom" "${AOM_TAG}" "https://aomedia.googlesource.com/aom.git" "aom"
   log "♻️ Compiling libaom"
+  # Keep runtime CPU detection on everywhere. With it off, aom >= 3.9 calls
+  # the best *compiled* flavor directly (SVE/SVE2 on arm64), which SIGILLs on
+  # Apple Silicon and on NEON-only arm64 hosts. aom 3.9 detects features via
+  # sysctlbyname on macOS, getauxval on Linux, IsProcessorFeaturePresent on
+  # Windows; aom 3.5 reports plain NEON on Apple.
   local extra=()
-  if [ "${TARGET_OS}" = "macos" ] && [ "${TARGET_ARCH}" = "arm64" ]; then
-    extra+=(-DCONFIG_RUNTIME_CPU_DETECT=0)
-  fi
   (
     cd "${COMPILED}/aom"
     # NASM 3.x moved -Ox from `nasm -hf` to `nasm -hO`; backport upstream
