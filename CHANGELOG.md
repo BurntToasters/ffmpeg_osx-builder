@@ -5,8 +5,13 @@
 - Cross-platform native builder for static-dep `ffmpeg` and `ffprobe` on macOS, Linux, and Windows (x64 and arm64).
 - npm CLI: `build`, `build:<os>`, `build:<os>:<arch>`, `pack`, and `reset`.
 - `ffplay` is no longer built. Release archives are flat 7z files matching `ffmpeg_<os>_<arch>.7z`.
-- Merging `development` into `main` drafts a GitHub Release that attaches all six archives and uses this file as the notes.
+- Merging `development` into `main` drafts a GitHub Release that attaches all six archives and uses this file as the notes. `gh workflow run release.yml --ref development` runs the same six builds without releasing.
+- Every CI build runs `scripts/smoke-test.sh`: it rejects non-system dylibs/.so/DLLs and encodes with each external library (x264, x265 8/10-bit, VP9, AV1 via aom and SVT-AV1, kvazaar, WebP, OpenJPEG, Theora, Opus, LAME, Vorbis, zscale, vid.stab; plus fontconfig text on Linux).
+- `FFMPEG_REUSE_DEPS=1` keeps the built dependency prefix when its fingerprint (recipes, versions, locks, flags, toolchain) is unchanged, so only FFmpeg is recompiled. CI caches that prefix per target.
 - Builder: Rosetta x64 runs `arch -x86_64 /bin/bash` (not arm64 Node); Windows zlib/`libz.a`, libvpx `arm64-win64-gcc` on ARM, and static MinGW/libc++ runtimes; Linux PIC + `--disable-autodetect` + fontconfig without libuuid.
+- Fixes: libaom no longer crashes with "Illegal instruction" on Apple Silicon (runtime CPU detection stays on); x265 on macOS includes its NEON/SSE assembly again; x265 on Linux arm64 no longer compiles SVE2 code that crashes on NEON-only CPUs; autotools dependencies are built at `-O2` on Linux, macOS x64 and Windows; the vendored FFmpeg tree now includes every n9.0.2 file.
+- `--use-hardcoded` builds again with current toolchains (zlib 1.2.13 / libpng 1.6.37 on the macOS SDK, libaom 3.5.0 with NASM 3 and on Windows ARM64).
+- CI uses the Node 24 releases of the GitHub actions.
 
 ## General Information:
 To comply with the GNU General Public License (GPL) version 3.0 (which governs the combined work due to statically linking GPL and LGPL-3.0 libraries), the full source code of all compiled components is made available or linked below.

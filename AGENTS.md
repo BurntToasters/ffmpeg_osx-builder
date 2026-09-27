@@ -4,7 +4,8 @@ These rules define guidelines for AI agents editing or executing code within thi
 Edits and additions are allowed to be as detailed or not as the AGENT deems necessary.
 
 ## Build and Workspace Isolation
-- Compile dependencies into an isolated prefix (`$WORK_ROOT/sw`). Do not link against Homebrew, MacPorts, or distro media libraries.
+- Compile dependencies into an isolated prefix (`$WORK_ROOT/sw`). Do not link against Homebrew, MacPorts, or distro media libraries. FFmpeg itself installs to `$WORK_ROOT/ffmpeg` so `sw/` holds only dependencies.
+- `FFMPEG_REUSE_DEPS=1` (always on in CI) keeps `sw/` when `sw/.deps-fingerprint` matches `deps_fingerprint` (common.sh, deps.sh, versions.sh, the platform build.sh, source locks, target, prefix path, flags, compiler/cmake/nasm/SDK versions). Anything that changes dependency output must be covered by that hash; `ffmpeg.sh` is deliberately excluded. Seed files the prefix needs on every build in a `prepare_prefix` hook (it also runs on reuse), not inline in build.sh.
 - Keep `PKG_CONFIG_LIBDIR` pointed only at the isolated prefix. CMake must set `CMAKE_PREFIX_PATH` to that prefix, `CMAKE_INSTALL_LIBDIR=lib`, `CMAKE_POSITION_INDEPENDENT_CODE=ON`, and `CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH=OFF`. That flag also hides `PATH` from `find_program`, so `cmake_configure` passes the sanitized `PATH` as `CMAKE_PROGRAM_PATH` (otherwise CMake cannot find `make`, compilers, or nasm).
 - On macOS, pass `CMAKE_IGNORE_PATH` for Homebrew/`/usr/local` **lib and include** (not `bin` — host tools live there). On Linux, ignore `/usr/local` lib/include. FFmpeg is configured with `--disable-autodetect` plus explicit `--enable-*` for the libraries we built.
 - On a local Mac with **≥64 GiB** RAM, the builder may use a per-arch HFS ramdisk at `/Volumes/tempdisk-<arch>`. GitHub-hosted runners, `GITHUB_ACTIONS`, `FFMPEG_FORCE_DISK=1`, and machines under 64 GiB must use `./work/<os>-<arch>` or `$RUNNER_TEMP`.
@@ -23,7 +24,7 @@ Edits and additions are allowed to be as detailed or not as the AGENT deems nece
 
 ## Dependency and Cache Management
 - All downloads (tarballs and git checkouts) must use the local `./src_cache` directory. Git checkouts disable `maintenance.auto`/`gc.auto`, because a detached `git maintenance` races the `cp -R` into the workspace.
-- When adding/modifying dependencies, support both the latest stable release (default) and the hardcoded fallback (via `--use-hardcoded`).
+- When adding/modifying dependencies, support both the latest stable release (default) and the hardcoded fallback (via `--use-hardcoded`). Source patches must be no-ops (or guarded) on the version they do not apply to. The hardcoded set needs its own patches: zlib 1.2.13 and libpng 1.6.37 misread the macOS SDK's `TARGET_OS_MAC` as Classic Mac OS, and aom 3.5.0's `arm_cpudetect.c` has no MinGW branch.
 - Host tools (cmake, nasm, autoconf, pkg-config, python3, gperf, 7-Zip) come from the OS, Homebrew, or MSYS2. Only libraries are built into the isolated prefix.
 - Local (non-CI) machines install those host tools with `npm run setup:mac`, `npm run setup:deb`, or `npm run setup:win`.
 - CMake 4 host tools need `CMAKE_POLICY_VERSION_MINIMUM=3.5` and `patch_legacy_cmake` (CMP0025/CMP0054 OLD→NEW) on ancient trees such as x265. CMP0025 NEW reports `AppleClang`, so x265's `STREQUAL "Clang"` check is patched to `MATCHES "Clang"`; otherwise macOS x265 silently drops all asm and fails to link. x265 3.6's host `/proc/cpuinfo` SVE/SVE2 probe is also removed so arm64 release binaries stay NEON-only (GitHub's Neoverse N2 runners have SVE2; many arm64 users do not).
