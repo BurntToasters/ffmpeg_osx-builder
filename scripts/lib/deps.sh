@@ -88,6 +88,10 @@ build_zlib() {
   log "♻️ Compiling ZLIB"
   (
     cd "${COMPILED}/zlib-${ZLIB_VER}"
+    # zlib < 1.3 treats TARGET_OS_MAC (set by every modern macOS SDK) as
+    # classic Mac OS and #defines fdopen away, which breaks <stdio.h>.
+    # Backport zlib 1.3's fix: only the MACOS macro means classic Mac OS.
+    perl -pi -e 's/^#if defined\(MACOS\) \|\| defined\(TARGET_OS_MAC\)$/#if defined(MACOS)/' zutil.h
     ./configure --prefix="${SOURCE}" --static
     run_make
   )
@@ -260,6 +264,9 @@ build_libpng() {
   log "♻️ Compiling libpng"
   (
     cd "${COMPILED}/libpng-${LIBPNG_VER}"
+    # libpng < 1.6.38 includes Classic Mac OS <fp.h> whenever TARGET_OS_MAC
+    # is defined (every modern macOS SDK). Backport 1.6.38: drop that test.
+    perl -0pi -e 's/ \|\| \\\n    defined\(THINK_C\) \|\| defined\(__SC__\) \|\| defined\(TARGET_OS_MAC\)/ || \\\n    defined(THINK_C) || defined(__SC__)/' pngpriv.h
     configure_static --disable-dependency-tracking --disable-silent-rules
     run_make
   )
