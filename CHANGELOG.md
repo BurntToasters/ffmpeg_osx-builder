@@ -7,6 +7,7 @@
 - `ffplay` is no longer built. Release archives are flat 7z files matching `ffmpeg_<os>_<arch>.7z`.
 - Merging `development` into `main` drafts a GitHub Release that attaches all six archives and uses this file as the notes. CI does not run on `development`.
 - Every CI build runs `scripts/smoke-test.sh`: it rejects non-system dylibs/.so/DLLs and encodes with each external library (x264, x265 8/10-bit, VP9, AV1 via aom and SVT-AV1, kvazaar, WebP, OpenJPEG, Theora, Opus, LAME, Vorbis, zscale, vid.stab; plus fontconfig text on Linux).
+- freetype no longer links the build machine's libbz2 (it did on macOS and on Linux hosts with libbz2-dev); the smoke test now allows only the OS runtime libraries.
 - `FFMPEG_REUSE_DEPS=1` keeps the built dependency prefix when its fingerprint (recipes, versions, locks, flags, toolchain) is unchanged, so only FFmpeg is recompiled. CI caches that prefix per target.
 - Builder: Rosetta x64 runs `arch -x86_64 /bin/bash` (not arm64 Node); Windows zlib/`libz.a`, libvpx `arm64-win64-gcc` on ARM, and static MinGW/libc++ runtimes; Linux PIC + `--disable-autodetect` + fontconfig without libuuid.
 - Fixes: libaom no longer crashes with "Illegal instruction" on Apple Silicon (runtime CPU detection stays on); x265 on macOS includes its NEON/SSE assembly again; x265 on Linux arm64 no longer compiles SVE2 code that crashes on NEON-only CPUs; autotools dependencies are built at `-O2` on Linux, macOS x64 and Windows; the vendored FFmpeg tree now includes every n9.0.2 file.
