@@ -488,22 +488,32 @@ build_aom() {
   # the best *compiled* flavor directly (SVE/SVE2 on arm64), which SIGILLs on
   # Apple Silicon and on NEON-only arm64 hosts. aom 3.9 detects features via
   # sysctlbyname on macOS, getauxval on Linux, IsProcessorFeaturePresent on
-  # Windows; aom 3.5 reports plain NEON on Apple.
-  local extra=()
+  # Windows; aom 3.5 reports plain NEON on Apple (and MinGW, patched below).
   (
     cd "${COMPILED}/aom"
     # NASM 3.x moved -Ox from `nasm -hf` to `nasm -hO`; backport upstream
     # aom 6d2b7f71b9 (in v3.14+) so Homebrew/MSYS2 NASM 3 passes test_nasm.
-    perl -pi -e 's/^(\s*)if\(NOT "\$\{nasm_helptext\}" MATCHES "-Ox"\)/$1execute_process(COMMAND \${CMAKE_ASM_NASM_COMPILER} -hO OUTPUT_VARIABLE nasm_helptext_o ERROR_QUIET)\n$1if(NOT "\${nasm_helptext}\${nasm_helptext_o}" MATCHES "-Ox")/' \
+    # Reuse the variable of the existing -hf call (AS_EXECUTABLE in aom 3.5,
+    # CMAKE_ASM_NASM_COMPILER in aom 3.9).
+    perl -0pi -e 's/(execute_process\(COMMAND (\$\{\w+\}) -hf\s+OUTPUT_VARIABLE nasm_helptext\)\n\n)( *)if\(NOT "\$\{nasm_helptext\}" MATCHES "-Ox"\)/$1$3execute_process(COMMAND $2 -hO OUTPUT_VARIABLE nasm_helptext_o ERROR_QUIET)\n$3if(NOT "\${nasm_helptext}\${nasm_helptext_o}" MATCHES "-Ox")/' \
       build/cmake/aom_optimization.cmake
     grep -q 'nasm_helptext_o' build/cmake/aom_optimization.cmake ||
       die "libaom aom_optimization.cmake no longer matches the NASM 3 patch"
+    # aom < 3.8 (aom_ports/arm_cpudetect.c) only detects arm CPU features with
+    # MSVC, Android, Linux or Apple and #errors on MinGW. Those versions have
+    # no SVE code, so report plain NEON (baseline on AArch64) like Apple does.
+    if [ -f aom_ports/arm_cpudetect.c ]; then
+      perl -pi -e 's/^#if !CONFIG_RUNTIME_CPU_DETECT \|\| defined\(__APPLE__\)$/#if !CONFIG_RUNTIME_CPU_DETECT || defined(__APPLE__) || (defined(_WIN32) \&\& !defined(_MSC_VER))/' \
+        aom_ports/arm_cpudetect.c
+      grep -q 'defined(_WIN32) && !defined(_MSC_VER)' aom_ports/arm_cpudetect.c ||
+        die "libaom arm_cpudetect.c no longer matches the MinGW patch"
+    fi
     rm -rf aom_build
     mkdir aom_build
     cd aom_build
     cmake_configure "${COMPILED}/aom" -DENABLE_TESTS=0 -DENABLE_EXAMPLES=0 \
       -DENABLE_TOOLS=0 -DENABLE_DOCS=0 -DLIBTYPE=STATIC \
-      -DAOM_TARGET_CPU="$(aom_cpu)" ${extra[@]+"${extra[@]}"}
+      -DAOM_TARGET_CPU="$(aom_cpu)"
     run_make
   )
 }
