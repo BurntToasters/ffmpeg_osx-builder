@@ -156,6 +156,13 @@ function assertHostCanBuild(targetOs, arch) {
     return "rosetta";
   }
 
+  // Windows 11 on ARM runs x64 programs under its built-in emulation, so the
+  // MSYS2 MINGW64 toolchain produces real x64 binaries there (slowly).
+  if (targetOs === "win" && arch === "x64" && currentArch === "arm64") {
+    console.log("↻ Building win/x64 on an arm64 PC: MINGW64 runs under Windows' x64 emulation.");
+    return "native";
+  }
+
   if (arch !== currentArch) {
     fail(`Cannot build ${targetOs}/${arch} on ${currentOs}/${currentArch}.`);
   }
