@@ -34,16 +34,24 @@ case "${os}" in
   macos)
     for bin in "${ffmpeg}" "${ffprobe}"; do
       otool -L "${bin}"
-      bad=$(otool -L "${bin}" | tail -n +2 | awk '{print $1}' | grep -v -E '^/(System/Library|usr/lib)/' || true)
-      [ -z "${bad}" ] || fail "$(basename "${bin}") links non-system libraries: ${bad}"
+      # Apple frameworks plus the libraries the builder links on purpose
+      # (-liconv -lc++ and libSystem). Any other /usr/lib dylib (e.g. libbz2)
+      # means a dependency probed the host instead of the isolated prefix.
+      bad=$(otool -L "${bin}" | tail -n +2 | awk '{print $1}' |
+        grep -v -E '^/System/Library/|^/usr/lib/(libSystem\.B|libc\+\+\.1|libiconv\.2)\.dylib$' || true)
+      [ -z "${bad}" ] || fail "$(basename "${bin}") links unexpected libraries: ${bad}"
     done
     ;;
   linux)
     for bin in "${ffmpeg}" "${ffprobe}"; do
       ldd "${bin}"
       ! ldd "${bin}" | grep -q 'not found' || fail "$(basename "${bin}") has unresolved libraries"
-      bad=$(ldd "${bin}" | awk '/=>/ {print $3}' | grep -v -E '^/(lib|lib64|usr/lib|usr/lib64)/' || true)
-      [ -z "${bad}" ] || fail "$(basename "${bin}") links libraries outside the system paths: ${bad}"
+      # Only glibc and the GCC runtime may be dynamic; everything else must be
+      # static from the isolated prefix (a host libbz2/libpng here means a
+      # dependency probed the build machine).
+      bad=$(ldd "${bin}" | awk '{print $1}' | sed 's#.*/##' |
+        grep -v -E '^(linux-vdso|linux-gate)\.so|^ld-linux[-.a-z0-9_]*\.so|^lib(c|m|mvec|dl|pthread|rt|gcc_s|stdc\+\+)\.so' || true)
+      [ -z "${bad}" ] || fail "$(basename "${bin}") links unexpected shared libraries: ${bad}"
     done
     ;;
   win)

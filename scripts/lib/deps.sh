@@ -321,7 +321,12 @@ build_freetype() {
   log "♻️ Compiling freetype"
   (
     cd "${COMPILED}/freetype-${FREETYPE_VER}"
-    configure_static --enable-freetype-config
+    # Pin freetype's optional deps instead of letting it probe the host:
+    # zlib/libpng come from our prefix; bzip2 and brotli (only for .bz2 fonts
+    # and WOFF2) would otherwise link the host's libbz2/libbrotli whenever
+    # their -dev packages happen to be installed; harfbuzz is built after it.
+    configure_static --enable-freetype-config --with-zlib=yes --with-png=yes \
+      --with-bzip2=no --with-brotli=no --with-harfbuzz=no
     run_make
   )
 }
