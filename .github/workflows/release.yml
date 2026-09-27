@@ -115,7 +115,7 @@ jobs:
           }
 
       - name: Cache source downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: src_cache
           key: src-${{ matrix.target }}-${{ hashFiles('source-checksums.sha256', 'source-git-locks.txt') }}
