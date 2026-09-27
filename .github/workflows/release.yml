@@ -9,15 +9,15 @@ permissions:
   contents: read
 
 concurrency:
-  # Pushes to a branch queue behind each other; manual verification runs
-  # (workflow_dispatch) each get their own group so they never wait.
-  group: ${{ github.event_name == 'push' && format('release-{0}', github.ref) || format('verify-{0}', github.run_id) }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
-    # Pushes to main build and release. workflow_dispatch builds any branch
-    # (e.g. development) so fixes can be verified before merging.
+    # Only main builds (push or a manual retry). A dispatch on any other
+    # branch skips every job, so it costs no Actions minutes; verify
+    # development on local VMs instead (see AGENTS.md).
+    if: github.ref == 'refs/heads/main'
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 360

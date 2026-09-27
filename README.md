@@ -67,11 +67,7 @@ Work on `development`. Merging into `main` runs the six native GitHub Actions jo
 
 Release numbers follow the vendored FFmpeg tree in `ffmpeg_src/RELEASE`. Keep `package.json` `version` and the changelog heading on the same number when you rebase FFmpeg. Review the draft, then publish it by hand. `workflow_dispatch` on `main` retries a failed draft without another merge.
 
-To test the six builds before merging, run them on `development`. This builds, smoke-tests and uploads the archives as workflow artifacts, but never creates a release:
-
-```bash
-gh workflow run release.yml --ref development
-```
+CI only runs on `main`, to save Actions minutes; a manual run on any other branch skips every job. Test `development` locally before merging: build each target on its own OS and CPU, then run `scripts/smoke-test.sh` (see [Verification](#verification)).
 
 CI caches each target's built dependency prefix. When the recipes, pinned versions, locks, flags and toolchain are unchanged, a run only compiles FFmpeg (macOS x64 drops from about two hours to FFmpeg's ~30 minutes).
 

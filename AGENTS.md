@@ -42,5 +42,6 @@ Edits and additions are allowed to be as detailed or not as the AGENT deems nece
 
 ## Branching
 - Feature work happens on `development`.
-- Merging into `main` triggers the 6-way native compile matrix (`macos-15` arm64 + Rosetta x64, `ubuntu-24.04`, `ubuntu-24.04-arm`, `windows-latest` MINGW64, `windows-11-arm` CLANGARM64) and the draft GitHub Release. `gh workflow run release.yml --ref development` runs the same matrix on `development` without releasing.
+- Merging into `main` triggers the 6-way native compile matrix (`macos-15` arm64 + Rosetta x64, `ubuntu-24.04`, `ubuntu-24.04-arm`, `windows-latest` MINGW64, `windows-11-arm` CLANGARM64) and the draft GitHub Release. CI never runs on `development` (a `workflow_dispatch` there skips every job) to save Actions minutes, so verify changes locally before merging.
+- Local test VMs on this Mac (both arm64): UTM `Debug-Linux-arm64` (Ubuntu 26.04, QEMU guest agent: `utmctl exec Debug-Linux-arm64 --cmd ...`) and Parallels `Debug-Win` (Windows 11 ARM, `prlctl exec Debug-Win ...`). Build linux arm64 and win arm64 natively there; win x64 runs under Windows' x64 emulation (MSYS2 MINGW64). Copy code in as a `git bundle`, snapshot/clean up after yourself, and run `scripts/smoke-test.sh` on every result.
 - `ffmpeg_src/` must be tracked in full (never gitignore it). After rebasing FFmpeg, compare `git ls-files ffmpeg_src` against the upstream tag; FFmpeg's own `.gitignore` hides a few reference files (e.g. `tests/ref/fate/*_g`) that need `git add -f`.
