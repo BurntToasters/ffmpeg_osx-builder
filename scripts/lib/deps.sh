@@ -170,6 +170,11 @@ build_x265() {
   # SIGILLs on NEON-only arm64 (Graviton2, Altra, Raspberry Pi). Stay on NEON.
   perl -pi -e 's/^\s*find_package\(SVE2?\)\s*$//' "${COMPILED}/x265/source/CMakeLists.txt"
   prepend_include "${COMPILED}/x265/source/dynamicHDR10/json11/json11.cpp" cstdint
+  # x265 < 3.6 sets ARM=1 for aarch64 too, and dynamicHDR10 (HDR10+, 10-bit
+  # pass) then adds 32-bit ARM flags (-mfloat-abi=hard -mfpu=neon -marm
+  # -mcpu=native) that aarch64 compilers reject. 3.6 only sets ARM on 32-bit.
+  perl -pi -e 's/^(\s*)elseif\(ARM\)\s*$/$1elseif(ARM AND NOT ARM64)\n/' \
+    "${COMPILED}/x265/source/dynamicHDR10/CMakeLists.txt"
 
   # x265's aarch64 asm is ELF/Mach-O only; MSYS2 builds it with asm off.
   local asm=()
