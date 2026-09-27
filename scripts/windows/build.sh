@@ -41,6 +41,13 @@ if [ -z "${MINGW_CHOST:-}" ]; then
     MINGW_CHOST=x86_64-w64-mingw32
   fi
 fi
+if [ -z "${MINGW_PACKAGE_PREFIX:-}" ]; then
+  if [ "${MSYSTEM}" = "CLANGARM64" ]; then
+    MINGW_PACKAGE_PREFIX=mingw-w64-clang-aarch64
+  else
+    MINGW_PACKAGE_PREFIX=mingw-w64-x86_64
+  fi
+fi
 HOST_TRIPLET="${MINGW_CHOST}"
 
 # Leave MSYS2's automatic POSIX->Windows argument conversion on: native

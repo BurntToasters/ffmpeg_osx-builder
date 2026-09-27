@@ -694,7 +694,12 @@ deps_fingerprint() {
     nasm -v 2>&1 || true
     case "${TARGET_OS}" in
       macos) xcrun --show-sdk-version 2>&1 || true ;;
-      linux) ldd --version 2>&1 || true ;;
+      linux) ldd --version 2>&1 | head -n 1 || true ;;
+      win)
+        # The CRT and Windows headers are baked into every static lib.
+        pacman -Q "${MINGW_PACKAGE_PREFIX:-}-crt" "${MINGW_PACKAGE_PREFIX:-}-headers" \
+          "${MINGW_PACKAGE_PREFIX:-}-winpthreads" 2>&1 || true
+        ;;
     esac
   } | sha256_stdin
 }
