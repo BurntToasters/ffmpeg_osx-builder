@@ -488,7 +488,9 @@ build_openjpeg() {
   log "♻️ Compiling OpenJPEG"
   (
     cd "${COMPILED}/openjpeg-${OPENJPEG_VER}"
-    cmake_configure -DBUILD_CODEC=OFF -DBUILD_STATIC_LIBS=ON .
+    # OpenJPEG < 2.5.1 only installs libopenjp2.pc by default on UNIX, and
+    # FFmpeg finds it through pkg-config. Ask for it explicitly (no-op later).
+    cmake_configure -DBUILD_CODEC=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_PKGCONFIG_FILES=ON .
     run_make
   )
   remove_installed_shared libopenjp2
