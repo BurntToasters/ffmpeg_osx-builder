@@ -119,6 +119,16 @@ sha256_file() {
   fi
 }
 
+sha256_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | awk '{ print $1 }'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 | awk '{ print $1 }'
+  else
+    die "Need sha256sum or shasum."
+  fi
+}
+
 python_bin() {
   if command -v python3 >/dev/null 2>&1; then
     command -v python3
@@ -263,7 +273,15 @@ setup_workspace() {
 
   SOURCE="${WORK_ROOT}/sw"
   COMPILED="${WORK_ROOT}/compile"
-  rm -rf "${SOURCE}" "${COMPILED}"
+  # FFmpeg installs outside ${SOURCE} so that ${SOURCE} holds only the
+  # dependency prefix, which FFMPEG_REUSE_DEPS=1 may keep between builds.
+  FFMPEG_PREFIX="${WORK_ROOT}/ffmpeg"
+  if [ "${FFMPEG_REUSE_DEPS:-0}" = "1" ]; then
+    # build_or_reuse_deps checks the prefix fingerprint and wipes it if stale.
+    rm -rf "${COMPILED}" "${FFMPEG_PREFIX}"
+  else
+    rm -rf "${SOURCE}" "${COMPILED}" "${FFMPEG_PREFIX}"
+  fi
   mkdir -p "${SOURCE}" "${COMPILED}"
   log "📂 Workspace ${WORKSPACE_KIND}: ${WORK_ROOT}"
 }
@@ -271,8 +289,9 @@ setup_workspace() {
 cleanup_workspace() {
   if [ "${WORKSPACE_KIND}" = "ramdisk" ]; then
     cleanup_ramdisk
-  elif [ -n "${COMPILED:-}" ] && [ -d "${COMPILED}" ]; then
-    rm -rf "${COMPILED}"
+  else
+    [ -z "${COMPILED:-}" ] || rm -rf "${COMPILED}"
+    [ -z "${FFMPEG_PREFIX:-}" ] || rm -rf "${FFMPEG_PREFIX}"
   fi
 }
 
@@ -580,11 +599,11 @@ merge_static_libs() {
 install_artifacts() {
   mkdir -p "${BIN_OUT}"
   if [ "${TARGET_OS}" = "win" ]; then
-    cp "${SOURCE}/bin/ffmpeg.exe" "${BIN_OUT}/ffmpeg.exe"
-    cp "${SOURCE}/bin/ffprobe.exe" "${BIN_OUT}/ffprobe.exe"
+    cp "${FFMPEG_PREFIX}/bin/ffmpeg.exe" "${BIN_OUT}/ffmpeg.exe"
+    cp "${FFMPEG_PREFIX}/bin/ffprobe.exe" "${BIN_OUT}/ffprobe.exe"
   else
-    cp "${SOURCE}/bin/ffmpeg" "${BIN_OUT}/ffmpeg"
-    cp "${SOURCE}/bin/ffprobe" "${BIN_OUT}/ffprobe"
+    cp "${FFMPEG_PREFIX}/bin/ffmpeg" "${BIN_OUT}/ffmpeg"
+    cp "${FFMPEG_PREFIX}/bin/ffprobe" "${BIN_OUT}/ffprobe"
     chmod +x "${BIN_OUT}/ffmpeg" "${BIN_OUT}/ffprobe"
   fi
   log "💾 Saved binaries to ${BIN_OUT}"

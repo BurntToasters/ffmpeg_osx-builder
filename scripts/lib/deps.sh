@@ -649,3 +649,70 @@ build_all_deps() {
   build_udfread
   build_libbluray
 }
+
+platform_build_script() {
+  case "${TARGET_OS}" in
+    macos) echo "${SCRIPTS_DIR}/macos/build.sh" ;;
+    linux) echo "${SCRIPTS_DIR}/linux/build.sh" ;;
+    win) echo "${SCRIPTS_DIR}/windows/build.sh" ;;
+    *) die "No build script for ${TARGET_OS}" ;;
+  esac
+}
+
+# Hash of everything that can change the contents of ${SOURCE}: the recipes,
+# the pinned versions and source locks, the target, the prefix path baked into
+# .pc/.la files, the build flags and the toolchain versions. ffmpeg.sh is left
+# out on purpose: FFmpeg-only changes must not force a dependency rebuild.
+deps_fingerprint() {
+  {
+    echo "deps-fingerprint-v1"
+    echo "target=${TARGET_OS}-${TARGET_ARCH} hardcoded=${USE_HARDCODED} prefix=${SOURCE}"
+    local file
+    for file in "${LIB_DIR}/common.sh" "${LIB_DIR}/deps.sh" "${LIB_DIR}/versions.sh" \
+      "$(platform_build_script)" "${SOURCE_CHECKSUMS}" "${SOURCE_GIT_LOCKS}"; do
+      echo "$(basename "${file}") $(sha256_file "${file}")"
+    done
+    echo "CC=${CC:-} CXX=${CXX:-} MSYSTEM=${MSYSTEM:-} HOST=${HOST_TRIPLET}"
+    echo "CFLAGS=${CFLAGS:-} CXXFLAGS=${CXXFLAGS:-} CPPFLAGS=${CPPFLAGS:-} LDFLAGS=${LDFLAGS:-}"
+    echo "CMAKE=${CMAKE_PLATFORM_ARGS[*]:-}"
+    ${CC} --version 2>&1 || true
+    ${CXX} --version 2>&1 || true
+    cmake --version 2>&1 || true
+    nasm -v 2>&1 || true
+    case "${TARGET_OS}" in
+      macos) xcrun --show-sdk-version 2>&1 || true ;;
+      linux) ldd --version 2>&1 || true ;;
+    esac
+  } | sha256_stdin
+}
+
+# Build every dependency into ${SOURCE}, or, with FFMPEG_REUSE_DEPS=1, keep a
+# prefix left by an earlier build (or restored by CI) whose fingerprint still
+# matches. A missing or stale prefix is wiped and rebuilt from scratch.
+build_or_reuse_deps() {
+  local stamp="${SOURCE}/.deps-fingerprint"
+  local fingerprint
+  fingerprint=$(deps_fingerprint)
+  if [ "${FFMPEG_REUSE_DEPS:-0}" = "1" ] && [ -f "${stamp}" ] &&
+    [ "$(cat "${stamp}")" = "${fingerprint}" ]; then
+    log "♻️ Reusing dependency prefix ${SOURCE} (fingerprint ${fingerprint:0:12})"
+    run_prepare_prefix
+    return 0
+  fi
+  if [ "${FFMPEG_REUSE_DEPS:-0}" = "1" ]; then
+    log "♻️ No reusable dependency prefix (fingerprint ${fingerprint:0:12}); building all dependencies"
+  fi
+  rm -rf "${SOURCE}"
+  mkdir -p "${SOURCE}"
+  run_prepare_prefix
+  build_all_deps
+  printf '%s\n' "${fingerprint}" > "${stamp}"
+}
+
+# Platform scripts may define prepare_prefix() to seed ${SOURCE} before the
+# dependencies build (it also runs when a prefix is reused).
+run_prepare_prefix() {
+  if declare -F prepare_prefix >/dev/null; then
+    prepare_prefix
+  fi
+}

@@ -56,13 +56,15 @@ setup_workspace
 isolate_env
 export PATH="${SOURCE}/bin:${MINGW_PREFIX}/bin:/usr/bin:/bin"
 
-if [ "${MSYSTEM}" = "CLANGARM64" ]; then
-  # FFmpeg's libsnappy check and zimg.pc hard-code -lstdc++, but the LLVM
-  # MinGW toolchain only ships libc++. Alias it inside the isolated prefix.
-  [ -f "${MINGW_PREFIX}/lib/libc++.a" ] || die "Missing ${MINGW_PREFIX}/lib/libc++.a"
-  mkdir -p "${SOURCE}/lib"
-  cp "${MINGW_PREFIX}/lib/libc++.a" "${SOURCE}/lib/libstdc++.a"
-fi
+prepare_prefix() {
+  if [ "${MSYSTEM}" = "CLANGARM64" ]; then
+    # FFmpeg's libsnappy check and zimg.pc hard-code -lstdc++, but the LLVM
+    # MinGW toolchain only ships libc++. Alias it inside the isolated prefix.
+    [ -f "${MINGW_PREFIX}/lib/libc++.a" ] || die "Missing ${MINGW_PREFIX}/lib/libc++.a"
+    mkdir -p "${SOURCE}/lib"
+    cp "${MINGW_PREFIX}/lib/libc++.a" "${SOURCE}/lib/libstdc++.a"
+  fi
+}
 
 if [ "${MSYSTEM}" = "CLANGARM64" ]; then
   export CC="${CC:-clang}"
@@ -94,7 +96,7 @@ export LDFLAGS="-L${SOURCE}/lib"
 CMAKE_PLATFORM_ARGS=(-G "MSYS Makefiles")
 FFMPEG_PLATFORM_FLAGS=(--target-os=mingw32 --enable-d3d11va)
 
-build_all_deps
+build_or_reuse_deps
 build_ffmpeg
 install_artifacts
 SUCCESS=true

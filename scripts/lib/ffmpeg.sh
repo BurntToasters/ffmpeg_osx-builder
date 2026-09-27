@@ -52,7 +52,7 @@ build_ffmpeg() {
     extra_ldflags="${extra_ldflags} ${FFMPEG_EXTRA_LDFLAGS[*]}"
   fi
   local config_args=(
-    --prefix="${SOURCE}"
+    --prefix="${FFMPEG_PREFIX}"
     --arch="$(ffmpeg_arch)"
     --cc="${CC}"
     # FFmpeg links the programs with its C++ driver (LDXX) when C++ libs are

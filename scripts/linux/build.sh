@@ -40,7 +40,7 @@ if [ "${TARGET_ARCH}" = "arm64" ]; then
   FFMPEG_PLATFORM_FLAGS+=(--enable-neon)
 fi
 
-build_all_deps
+build_or_reuse_deps
 build_ffmpeg
 install_artifacts
 SUCCESS=true

@@ -122,11 +122,44 @@ jobs:
           restore-keys: |
             src-${{ matrix.target }}-
 
+      # The built dependency prefix is reused when its fingerprint (recipes,
+      # versions, locks, flags, toolchain versions; see deps_fingerprint) still
+      # matches, so repeat runs only compile FFmpeg. The key never matches
+      # exactly: always restore the newest prefix for this target and let the
+      # build decide. A stale prefix is wiped and rebuilt.
+      - name: Restore dependency prefix
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ffmpeg-build/sw
+          key: deps-${{ matrix.target }}-run-${{ github.run_id }}
+          restore-keys: |
+            deps-${{ matrix.target }}-
+
+      - name: Record restored dependency fingerprint
+        id: deps-before
+        run: node scripts/ci-deps-fingerprint.js
+
       - name: Build and pack
         env:
           MSYS2_BASH: ${{ runner.os == 'Windows' && format('{0}\usr\bin\bash.exe', steps.msys2.outputs.msys2-location) || '' }}
           WORK_ROOT: ${{ runner.temp }}/ffmpeg-build
+          FFMPEG_REUSE_DEPS: "1"
         run: ${{ matrix.command }}
+
+      # Also runs when FFmpeg itself failed: .deps-fingerprint is only written
+      # once every dependency built, so a complete prefix is still worth
+      # keeping for the retry, and a partial one is never saved.
+      - name: Record built dependency fingerprint
+        id: deps-after
+        if: ${{ !cancelled() }}
+        run: node scripts/ci-deps-fingerprint.js
+
+      - name: Save dependency prefix
+        if: ${{ !cancelled() && steps.deps-after.outputs.fingerprint != '' && steps.deps-after.outputs.fingerprint != steps.deps-before.outputs.fingerprint }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/ffmpeg-build/sw
+          key: deps-${{ matrix.target }}-${{ steps.deps-after.outputs.fingerprint }}
 
       - name: Smoke test
         if: runner.os != 'Windows'

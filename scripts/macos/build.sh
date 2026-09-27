@@ -73,7 +73,7 @@ else
   FFMPEG_PLATFORM_FLAGS=(--target-os=darwin --enable-videotoolbox --enable-neon)
 fi
 
-build_all_deps
+build_or_reuse_deps
 build_ffmpeg
 install_artifacts
 SUCCESS=true
