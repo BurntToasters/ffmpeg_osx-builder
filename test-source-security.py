@@ -112,6 +112,42 @@ class SourceArchivePolicyTests(unittest.TestCase):
             self.assertNotIn((name, ref), git_locks)
             git_locks.add((name, ref))
 
+    def test_every_pinned_source_has_a_lock(self) -> None:
+        """Both dependency sets (default and --use-hardcoded) must be fully locked."""
+        checksums = {line.split()[1] for line in (ROOT / "source-checksums.sha256").read_text().splitlines()}
+        git_locks = {tuple(line.split()[:2]) for line in (ROOT / "source-git-locks.txt").read_text().splitlines()}
+        # Run every build_* recipe with stubbed fetchers that print what they would
+        # fetch and then stop the recipe, so no network or compiler is needed.
+        script = r"""
+set -eu
+log() { :; }
+die() { echo "die: $*" >&2; exit 1; }
+prepare_tarball() { echo "tarball $(basename "$3")"; exit 0; }
+prepare_git() { echo "git $1 $2"; exit 0; }
+USE_HARDCODED="$1"; TARGET_OS=macos; TARGET_ARCH=arm64
+source "$2/scripts/lib/versions.sh"
+source "$2/scripts/lib/deps.sh"
+for fn in $(declare -F | awk '{print $3}' | grep '^build_' | grep -v -x -e build_all_deps -e build_or_reuse_deps); do
+  ( "$fn" )
+done
+"""
+        for hardcoded in ("false", "true"):
+            with self.subTest(hardcoded=hardcoded):
+                result = subprocess.run(
+                    ["bash", "-c", script, "lock-check", hardcoded, str(ROOT)],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                fetched = [line.split() for line in result.stdout.splitlines()]
+                self.assertGreaterEqual(len(fetched), 25, result.stdout)
+                for entry in fetched:
+                    if entry[0] == "tarball":
+                        self.assertIn(entry[1], checksums, f"no checksum lock for {entry[1]}")
+                    else:
+                        self.assertIn((entry[1], entry[2]), git_locks, f"no git lock for {entry[1]} {entry[2]}")
+
 
 if __name__ == "__main__":
     unittest.main()

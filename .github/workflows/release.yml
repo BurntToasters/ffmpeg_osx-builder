@@ -57,6 +57,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Check source locks
+        if: runner.os == 'Linux'
+        run: python3 test-source-security.py
+
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
