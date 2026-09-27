@@ -176,11 +176,19 @@ build_x265() {
   if [ "${TARGET_OS}-${TARGET_ARCH}" = "win-arm64" ]; then
     asm=(-DENABLE_ASSEMBLY=OFF)
   fi
+  # x265 < 3.6 ships 8-bit-only aarch64 asm (its headers hard-code the
+  # x265_ symbol prefix), so the 10/12-bit passes fail to compile with asm on.
+  # Keep NEON for the 8-bit library and build the high-bit-depth ones in C.
+  local hbd_asm=(${asm[@]+"${asm[@]}"})
+  if [ "${TARGET_ARCH}" = "arm64" ] &&
+    grep -q '^void x265_pixel_' "${COMPILED}/x265/source/common/aarch64/pixel.h" 2>/dev/null; then
+    hbd_asm=(-DENABLE_ASSEMBLY=OFF)
+  fi
 
   (
     cd "${COMPILED}/x265/source"
     cmake_configure -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=NO \
-      -DEXPORT_C_API=NO -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF ${asm[@]+"${asm[@]}"} .
+      -DEXPORT_C_API=NO -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF ${hbd_asm[@]+"${hbd_asm[@]}"} .
     make -j "${JOBS}"
     mv libx265.a libx265_main12.a
     make clean-generated || true
@@ -188,7 +196,7 @@ build_x265() {
 
     cmake_configure -DHIGH_BIT_DEPTH=ON -DMAIN10=ON -DENABLE_HDR10_PLUS=ON \
       -DENABLE_SHARED=NO -DEXPORT_C_API=NO -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF \
-      ${asm[@]+"${asm[@]}"} .
+      ${hbd_asm[@]+"${hbd_asm[@]}"} .
     make -j "${JOBS}"
     mv libx265.a libx265_main10.a
     make clean-generated || true
