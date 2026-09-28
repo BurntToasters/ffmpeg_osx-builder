@@ -60,9 +60,11 @@ case "${os}" in
     for bin in "${ffmpeg}" "${ffprobe}"; do
       dlls=$("${objdump_bin}" -p "${bin}" | awk '/DLL Name:/ {print $3}')
       echo "${dlls}"
-      # MinGW/LLVM runtime DLLs (libgcc_s, libstdc++, libwinpthread, libc++,
-      # libunwind) or any dependency DLL would not exist on a user's PC.
-      bad=$(printf '%s\n' "${dlls}" | grep -i -E '^(lib.*|zlib.*|.*pthread.*)\.dll$' || true)
+      # Only DLLs that ship with Windows. Anything else (libgcc_s, libstdc++,
+      # libwinpthread, libc++, libunwind, zlib1, a codec DLL) is missing on
+      # users' PCs or means a dependency was linked from outside the prefix.
+      bad=$(printf '%s\n' "${dlls}" | grep -v -i -x -E \
+        '(kernel32|user32|gdi32|advapi32|shell32|shlwapi|ole32|oleaut32|ws2_32|bcrypt|avicap32|msvcrt|ucrtbase|ntdll|psapi|secur32|crypt32|mfplat|mfuuid|strmiids|d3d11|dxgi|api-ms-win-[a-z0-9-]+)\.dll' || true)
       [ -z "${bad}" ] || fail "$(basename "${bin}") depends on non-system DLLs: ${bad}"
     done
     ;;
