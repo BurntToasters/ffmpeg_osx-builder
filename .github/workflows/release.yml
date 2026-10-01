@@ -1,8 +1,6 @@
 name: Release
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +12,7 @@ concurrency:
 
 jobs:
   build:
-    # Only main builds (push or a manual retry). A dispatch on any other
+    # Only a manual dispatch from main builds. A dispatch on any other
     # branch skips every job, so it costs no Actions minutes; verify
     # development on local VMs instead (see AGENTS.md).
     if: github.ref == 'refs/heads/main'

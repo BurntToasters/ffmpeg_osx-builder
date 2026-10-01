@@ -21,6 +21,8 @@ npm run setup:win      # MSYS2 packages (+ 7-Zip via Chocolatey if present)
 
 Intel macOS builds on Apple Silicon run `scripts/macos/build.sh` under Rosetta (`arch -x86_64 /bin/bash`), not the arm64 Node binary.
 
+Both macOS architectures are compiled with a minimum deployment target of macOS 15.0.
+
 ## Usage
 
 ```bash
@@ -39,6 +41,14 @@ npm run pack                  # pack every built bin/<os>/<arch>
 npm run pack:mac:arm64
 npm run reset                 # src_cache, bin, work, dist, ramdisk
 ```
+
+On an Apple Silicon Mac, `npm run dbuild` builds all six targets locally. It
+runs both macOS and both Docker Linux targets concurrently, then runs Windows
+arm64 and x64 concurrently in the Parallels `Debug-Win` VM. The command needs
+a clean committed worktree, Docker Desktop, Rosetta, Parallels shared folders,
+and the platform setup tools. Use `DBUILD_JOBS_PER_TARGET` to override the
+automatically bounded compile threads. Results and checksums are written to
+`dist/dbuild-report.json`.
 
 Pass `--use-hardcoded` after `--` to pin the older dependency table:
 
@@ -63,11 +73,11 @@ The original `./build_arm64.sh` and `./build_x86_64.sh` wrappers still work.
 
 ## Branching and releases
 
-Work on `development`. Merging into `main` runs the six native GitHub Actions jobs (`macos-15` arm64 + Rosetta x64, `ubuntu-24.04`, `ubuntu-24.04-arm`, `windows-latest` MINGW64, `windows-11-arm` CLANGARM64). When all succeed, CI opens a **draft** GitHub Release tagged `v<FFmpeg version>` (currently `v9.0.2`), attaches the six 7z files, and uses [`CHANGELOG.md`](CHANGELOG.md) as the notes.
+Work on `development`. Manually dispatch the release workflow from `main` to run the six native GitHub Actions jobs (`macos-15` arm64 + Rosetta x64, `ubuntu-24.04`, `ubuntu-24.04-arm`, `windows-latest` MINGW64, `windows-11-arm` CLANGARM64). When all succeed, CI opens a **draft** GitHub Release tagged `v<FFmpeg version>` (currently `v9.0.2`), attaches the six 7z files, and uses [`CHANGELOG.md`](CHANGELOG.md) as the notes.
 
-Release numbers follow the vendored FFmpeg tree in `ffmpeg_src/RELEASE`. Keep `package.json` `version` and the changelog heading on the same number when you rebase FFmpeg. Review the draft, then publish it by hand. `workflow_dispatch` on `main` retries a failed draft without another merge.
+Release numbers follow the vendored FFmpeg tree in `ffmpeg_src/RELEASE`. Keep `package.json` `version` and the changelog heading on the same number when you rebase FFmpeg. Review the draft, then publish it by hand.
 
-CI only runs on `main`, to save Actions minutes; a manual run on any other branch skips every job. Test `development` locally before merging: build each target on its own OS and CPU, then run `scripts/smoke-test.sh` (see [Verification](#verification)).
+CI only runs when manually dispatched from `main`, to save Actions minutes; a manual run on any other branch skips every job. Test `development` locally before merging with `npm run dbuild` or equivalent native builds, then run `scripts/smoke-test.sh` (see [Verification](#verification)).
 
 CI caches each target's built dependency prefix. When the recipes, pinned versions, locks, flags and toolchain are unchanged, a run only compiles FFmpeg (macOS x64 drops from about two hours to FFmpeg's ~30 minutes).
 
@@ -93,7 +103,7 @@ python3 test-source-security.py
 
 ## Verification
 
-After a build, run the same smoke test CI runs. It checks that the binaries only link OS-provided libraries and encodes a short clip with every external encoder:
+After a build, run the same smoke test CI runs. It checks the macOS 15.0 minimum deployment target, that the binaries only link OS-provided libraries, and encodes a short clip with every external encoder:
 
 ```bash
 bash scripts/smoke-test.sh macos arm64     # or: macos x64, linux x64, linux arm64

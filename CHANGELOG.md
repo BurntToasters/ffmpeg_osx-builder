@@ -5,7 +5,8 @@
 - Cross-platform native builder for static-dep `ffmpeg` and `ffprobe` on macOS, Linux, and Windows (x64 and arm64).
 - npm CLI: `build`, `build:<os>`, `build:<os>:<arch>`, `pack`, and `reset`.
 - `ffplay` is no longer built. Release archives are flat 7z files matching `ffmpeg_<os>_<arch>.7z`.
-- Merging `development` into `main` drafts a GitHub Release that attaches all six archives and uses this file as the notes. CI does not run on `development`.
+- Manually dispatching the release workflow from `main` drafts a GitHub Release that attaches all six archives and uses this file as the notes. CI does not run on push or on `development`.
+- `npm run dbuild` performs the six builds locally from Apple Silicon: four concurrent macOS/Linux targets, then two concurrent Windows targets in Parallels.
 - Every CI build runs `scripts/smoke-test.sh`: it rejects non-system dylibs/.so/DLLs and encodes with each external library (x264, x265 8/10-bit, VP9, AV1 via aom and SVT-AV1, kvazaar, WebP, OpenJPEG, Theora, Opus, LAME, Vorbis, zscale, vid.stab; plus fontconfig text on Linux).
 - freetype no longer links the build machine's libbz2 (it did on macOS and on Linux hosts with libbz2-dev); the smoke test now allows only the OS runtime libraries.
 - `FFMPEG_REUSE_DEPS=1` keeps the built dependency prefix when its fingerprint (recipes, versions, locks, flags, toolchain) is unchanged, so only FFmpeg is recompiled. CI caches that prefix per target.

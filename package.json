@@ -18,6 +18,7 @@
     "build:linux": "node scripts/cli.js build --os linux",
     "build:linux:arm64": "node scripts/cli.js build --os linux --arch arm64",
     "build:linux:x64": "node scripts/cli.js build --os linux --arch x64",
+    "dbuild": "node scripts/dbuild.js",
     "pack": "node scripts/cli.js pack",
     "pack:mac:arm64": "node scripts/cli.js pack --os macos --arch arm64",
     "pack:mac:x64": "node scripts/cli.js pack --os macos --arch x64",

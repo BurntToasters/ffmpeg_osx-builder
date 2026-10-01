@@ -1,0 +1,8 @@
+.git
+.github
+ffmpeg_src/
+src_cache/
+bin/
+work/
+dist/
+node_modules/
