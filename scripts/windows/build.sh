@@ -41,6 +41,13 @@ if [ -z "${MINGW_CHOST:-}" ]; then
     MINGW_CHOST=x86_64-w64-mingw32
   fi
 fi
+if [ -z "${MINGW_PACKAGE_PREFIX:-}" ]; then
+  if [ "${MSYSTEM}" = "CLANGARM64" ]; then
+    MINGW_PACKAGE_PREFIX=mingw-w64-clang-aarch64
+  else
+    MINGW_PACKAGE_PREFIX=mingw-w64-x86_64
+  fi
+fi
 HOST_TRIPLET="${MINGW_CHOST}"
 
 # Leave MSYS2's automatic POSIX->Windows argument conversion on: native
@@ -56,10 +63,21 @@ setup_workspace
 isolate_env
 export PATH="${SOURCE}/bin:${MINGW_PREFIX}/bin:/usr/bin:/bin"
 
+prepare_prefix() {
+  if [ "${MSYSTEM}" = "CLANGARM64" ]; then
+    # FFmpeg's libsnappy check and zimg.pc hard-code -lstdc++, but the LLVM
+    # MinGW toolchain only ships libc++. Alias it inside the isolated prefix.
+    [ -f "${MINGW_PREFIX}/lib/libc++.a" ] || die "Missing ${MINGW_PREFIX}/lib/libc++.a"
+    mkdir -p "${SOURCE}/lib"
+    cp "${MINGW_PREFIX}/lib/libc++.a" "${SOURCE}/lib/libstdc++.a"
+  fi
+}
+
 if [ "${MSYSTEM}" = "CLANGARM64" ]; then
   export CC="${CC:-clang}"
   export CXX="${CXX:-clang++}"
-  FFMPEG_EXTRA_LIBS=(-lc++)
+  # MSYS2 libc++.a bundles libc++abi but not libunwind.
+  FFMPEG_EXTRA_LIBS=(-lc++ -lunwind)
   FFMPEG_EXTRA_LDFLAGS=(-static)
 else
   export CC="${CC:-gcc}"
@@ -67,12 +85,25 @@ else
   FFMPEG_EXTRA_LIBS=(-lstdc++)
   FFMPEG_EXTRA_LDFLAGS=(-static -static-libgcc -static-libstdc++)
 fi
+# MSYS2 GCC 15+ defaults to C23, where K&R declarations such as libiconv's
+# `extern size_t mbrtowc ();` become conflicting prototypes. Pin gnu17 for C
+# deps (the Linux runners' GCC 13 default); projects that need a newer
+# standard pass their own -std= after CFLAGS.
+C_STD_FLAGS="-std=gnu17"
+if [ "${MSYSTEM}" != "CLANGARM64" ]; then
+  # GCC 14+ also made incompatible-pointer-types an error (clang and the Linux
+  # runners' GCC 13 only warn); old C deps such as lame/theora trip it.
+  C_STD_FLAGS="${C_STD_FLAGS} -Wno-error=incompatible-pointer-types"
+fi
+# Setting CFLAGS replaces autoconf's default "-g -O2", so keep -O2 explicit.
+export CFLAGS="-O2 ${C_STD_FLAGS} ${CFLAGS:-}"
+export CXXFLAGS="-O2 ${CXXFLAGS:-}"
 export CPPFLAGS="-I${SOURCE}/include"
 export LDFLAGS="-L${SOURCE}/lib"
 CMAKE_PLATFORM_ARGS=(-G "MSYS Makefiles")
 FFMPEG_PLATFORM_FLAGS=(--target-os=mingw32 --enable-d3d11va)
 
-build_all_deps
+build_or_reuse_deps
 build_ffmpeg
 install_artifacts
 SUCCESS=true

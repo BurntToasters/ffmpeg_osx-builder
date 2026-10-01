@@ -26,8 +26,9 @@ export PATH="${SOURCE}/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 export CC="${CC:-gcc}"
 export CXX="${CXX:-g++}"
-export CFLAGS="-fPIC ${CFLAGS:-}"
-export CXXFLAGS="-fPIC ${CXXFLAGS:-}"
+# Setting CFLAGS replaces autoconf's default "-g -O2", so keep -O2 explicit.
+export CFLAGS="-O2 -fPIC ${CFLAGS:-}"
+export CXXFLAGS="-O2 -fPIC ${CXXFLAGS:-}"
 export CPPFLAGS="-I${SOURCE}/include ${CPPFLAGS:-}"
 export LDFLAGS="-L${SOURCE}/lib ${LDFLAGS:-}"
 CMAKE_PLATFORM_ARGS=(
@@ -39,7 +40,7 @@ if [ "${TARGET_ARCH}" = "arm64" ]; then
   FFMPEG_PLATFORM_FLAGS+=(--enable-neon)
 fi
 
-build_all_deps
+build_or_reuse_deps
 build_ffmpeg
 install_artifacts
 SUCCESS=true

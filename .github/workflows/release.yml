@@ -14,6 +14,9 @@ concurrency:
 
 jobs:
   build:
+    # Only main builds (push or a manual retry). A dispatch on any other
+    # branch skips every job, so it costs no Actions minutes; verify
+    # development on local VMs instead (see AGENTS.md).
     if: github.ref == 'refs/heads/main'
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
@@ -25,33 +28,43 @@ jobs:
           - os: macos-15
             target: macos-arm64
             command: npm run build:mac:arm64
+            smoke: macos arm64
           - os: macos-15
             target: macos-x64
             command: npm run build:mac:x64
+            smoke: macos x64
             rosetta: true
           - os: ubuntu-24.04
             target: linux-x64
             command: npm run build:linux:x64
+            smoke: linux x64
           - os: ubuntu-24.04-arm
             target: linux-arm64
             command: npm run build:linux:arm64
+            smoke: linux arm64
           - os: windows-latest
             target: win-x64
             command: npm run build:win:x64
+            smoke: win x64
             msystem: MINGW64
           - os: windows-11-arm
             target: win-arm64
             command: npm run build:win:arm64
+            smoke: win arm64
             msystem: CLANGARM64
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Check source locks
+        if: runner.os == 'Linux'
+        run: python3 test-source-security.py
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Install macOS tools
         if: runner.os == 'macOS'
@@ -106,25 +119,69 @@ jobs:
           }
 
       - name: Cache source downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: src_cache
           key: src-${{ matrix.target }}-${{ hashFiles('source-checksums.sha256', 'source-git-locks.txt') }}
           restore-keys: |
             src-${{ matrix.target }}-
 
+      # The built dependency prefix is reused when its fingerprint (recipes,
+      # versions, locks, flags, toolchain versions; see deps_fingerprint) still
+      # matches, so repeat runs only compile FFmpeg. The key never matches
+      # exactly: always restore the newest prefix for this target and let the
+      # build decide. A stale prefix is wiped and rebuilt.
+      - name: Restore dependency prefix
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ffmpeg-build/sw
+          key: deps-${{ matrix.target }}-run-${{ github.run_id }}
+          restore-keys: |
+            deps-${{ matrix.target }}-
+
+      - name: Record restored dependency fingerprint
+        id: deps-before
+        run: node scripts/ci-deps-fingerprint.js
+
       - name: Build and pack
         env:
           MSYS2_BASH: ${{ runner.os == 'Windows' && format('{0}\usr\bin\bash.exe', steps.msys2.outputs.msys2-location) || '' }}
           WORK_ROOT: ${{ runner.temp }}/ffmpeg-build
+          FFMPEG_REUSE_DEPS: "1"
         run: ${{ matrix.command }}
 
+      # Also runs when FFmpeg itself failed: .deps-fingerprint is only written
+      # once every dependency built, so a complete prefix is still worth
+      # keeping for the retry, and a partial one is never saved.
+      - name: Record built dependency fingerprint
+        id: deps-after
+        if: ${{ !cancelled() }}
+        run: node scripts/ci-deps-fingerprint.js
+
+      - name: Save dependency prefix
+        if: ${{ !cancelled() && steps.deps-after.outputs.fingerprint != '' && steps.deps-after.outputs.fingerprint != steps.deps-before.outputs.fingerprint }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/ffmpeg-build/sw
+          key: deps-${{ matrix.target }}-${{ steps.deps-after.outputs.fingerprint }}
+
+      - name: Smoke test
+        if: runner.os != 'Windows'
+        run: bash scripts/smoke-test.sh ${{ matrix.smoke }}
+
+      - name: Smoke test (MSYS2)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash scripts/smoke-test.sh ${{ matrix.smoke }}
+
       - name: Upload archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
           path: dist/ffmpeg_*.7z
           if-no-files-found: error
+          # Only the release job needs these; keep Actions storage small.
+          retention-days: 14
 
   release:
     if: github.ref == 'refs/heads/main'
@@ -134,15 +191,15 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Download archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true

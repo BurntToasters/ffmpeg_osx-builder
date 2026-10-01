@@ -67,14 +67,23 @@ Work on `development`. Merging into `main` runs the six native GitHub Actions jo
 
 Release numbers follow the vendored FFmpeg tree in `ffmpeg_src/RELEASE`. Keep `package.json` `version` and the changelog heading on the same number when you rebase FFmpeg. Review the draft, then publish it by hand. `workflow_dispatch` on `main` retries a failed draft without another merge.
 
+CI only runs on `main`, to save Actions minutes; a manual run on any other branch skips every job. Test `development` locally before merging: build each target on its own OS and CPU, then run `scripts/smoke-test.sh` (see [Verification](#verification)).
+
+CI caches each target's built dependency prefix. When the recipes, pinned versions, locks, flags and toolchain are unchanged, a run only compiles FFmpeg (macOS x64 drops from about two hours to FFmpeg's ~30 minutes).
+
 ## How it works
 
-1. **Isolated prefix**: libraries install into `$WORK_ROOT/sw`. `PKG_CONFIG_LIBDIR` points only there. CMake ignores Homebrew/`/usr/local` lib dirs. FFmpeg is configured with `--disable-autodetect`.
+1. **Isolated prefix**: libraries install into `$WORK_ROOT/sw`. `PKG_CONFIG_LIBDIR` points only there. CMake ignores Homebrew/`/usr/local` lib dirs. FFmpeg is configured with `--disable-autodetect` and installs to `$WORK_ROOT/ffmpeg`.
 2. **Workspace**: a 35.8 GB ramdisk at `/Volumes/tempdisk-<arch>` on a local Mac with ≥64 GiB RAM; otherwise `./work/<os>-<arch>` or `$RUNNER_TEMP`. Set `FFMPEG_FORCE_DISK=1` to skip the ramdisk.
 3. **Source cache**: tarballs and git clones live in `./src_cache`.
 4. **Locked sources**: every archive is checked against `source-checksums.sha256`; git deps check out commits from `source-git-locks.txt`.
 5. **Host tools, built libraries**: cmake/nasm/pkg-config come from the OS or MSYS2. Codecs are compiled static and linked into FFmpeg.
 6. **Packaging**: `7zz`/`7z` writes a flat archive with only `ffmpeg` and `ffprobe`.
+7. **Dependency reuse**: `FFMPEG_REUSE_DEPS=1` keeps `$WORK_ROOT/sw` when its `.deps-fingerprint` matches the current recipes, versions, locks, flags and toolchain, and only rebuilds FFmpeg. Any mismatch wipes the prefix and rebuilds everything. Off by default; CI turns it on. The ramdisk workspace is recreated on every build, so reuse needs `FFMPEG_FORCE_DISK=1` or `WORK_ROOT` on a local Mac with ≥64 GiB RAM.
+
+```bash
+FFMPEG_REUSE_DEPS=1 npm run build:mac:arm64
+```
 
 When changing a source version, verify the upstream release, download it over HTTPS, and update `source-checksums.sha256` or `source-git-locks.txt` in the same commit. Builds fail closed if a lock is missing or differs.
 
@@ -83,6 +92,15 @@ python3 test-source-security.py
 ```
 
 ## Verification
+
+After a build, run the same smoke test CI runs. It checks that the binaries only link OS-provided libraries and encodes a short clip with every external encoder:
+
+```bash
+bash scripts/smoke-test.sh macos arm64     # or: macos x64, linux x64, linux arm64
+bash scripts/smoke-test.sh win x64         # from an MSYS2 shell on Windows
+```
+
+To inspect the linked libraries by hand:
 
 **macOS** — only system libraries/frameworks, no Homebrew paths:
 

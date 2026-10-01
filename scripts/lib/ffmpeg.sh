@@ -52,9 +52,12 @@ build_ffmpeg() {
     extra_ldflags="${extra_ldflags} ${FFMPEG_EXTRA_LDFLAGS[*]}"
   fi
   local config_args=(
-    --prefix="${SOURCE}"
+    --prefix="${FFMPEG_PREFIX}"
     --arch="$(ffmpeg_arch)"
     --cc="${CC}"
+    # FFmpeg links the programs with its C++ driver (LDXX) when C++ libs are
+    # enabled; its default is g++, which CLANGARM64 does not have.
+    --cxx="${CXX}"
     --extra-cflags="${extra_cflags}"
     --extra-ldflags="${extra_ldflags}"
   )
@@ -67,6 +70,10 @@ build_ffmpeg() {
 
   (
     cd "${COMPILED}/ffmpeg"
+    # ffbuild/version.sh runs `git describe`; when the workspace is ./work
+    # inside this repo it would stamp the builder's tag (e.g. v9.0-3-gXXXX)
+    # instead of ffmpeg_src/RELEASE. Keep git from looking above COMPILED.
+    export GIT_CEILING_DIRECTORIES="${COMPILED}"
     ./configure \
       "${config_args[@]}" \
       "${FFMPEG_COMMON_FLAGS[@]}" \

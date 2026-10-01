@@ -37,8 +37,9 @@ if [ "${TARGET_ARCH}" = "x64" ]; then
   export CC="/usr/bin/clang -arch x86_64"
   export CXX="/usr/bin/clang++ -arch x86_64"
   export OBJC="/usr/bin/clang -arch x86_64"
-  export CFLAGS="-arch x86_64"
-  export CXXFLAGS="-arch x86_64"
+  # Setting CFLAGS replaces autoconf's default "-g -O2", so keep -O2 explicit.
+  export CFLAGS="-O2 -arch x86_64"
+  export CXXFLAGS="-O2 -arch x86_64"
   export CPPFLAGS="-arch x86_64 -I${SOURCE}/include"
   export LDFLAGS="-arch x86_64 -L${SOURCE}/lib"
   CMAKE_PLATFORM_ARGS=(
@@ -72,7 +73,7 @@ else
   FFMPEG_PLATFORM_FLAGS=(--target-os=darwin --enable-videotoolbox --enable-neon)
 fi
 
-build_all_deps
+build_or_reuse_deps
 build_ffmpeg
 install_artifacts
 SUCCESS=true

@@ -40,6 +40,37 @@ add_pc_cflags() {
   FLAG="${flag}" perl -pi -e 's/^Cflags:/Cflags: $ENV{FLAG}/' "${pc}"
 }
 
+# Append static-link dependencies to a .pc Libs.private line.
+add_pc_libs_private() {
+  local pc="${SOURCE}/lib/pkgconfig/$1" libs=$2
+  [ -f "${pc}" ] || die "Missing ${pc}"
+  grep -q -- "Libs.private:.* ${libs}\$" "${pc}" && return 0
+  if grep -q '^Libs.private:' "${pc}"; then
+    LIBS_ADD="${libs}" perl -pi -e 's/^(Libs\.private:.*)$/$1 $ENV{LIBS_ADD}/' "${pc}"
+  else
+    printf 'Libs.private: %s\n' "${libs}" >> "${pc}"
+  fi
+}
+
+# Replace a .pc Libs.private line (or add one).
+set_pc_libs_private() {
+  local pc="${SOURCE}/lib/pkgconfig/$1" libs=$2
+  [ -f "${pc}" ] || die "Missing ${pc}"
+  perl -ni -e 'print unless /^Libs\.private:/' "${pc}"
+  printf 'Libs.private: %s\n' "${libs}" >> "${pc}"
+}
+
+# C++ runtime for static links driven by the C compiler (FFmpeg's configure
+# tests and final link use $CC). MSYS2's libc++.a bundles libc++abi but not
+# libunwind.
+cxx_runtime_libs() {
+  if [ "${TARGET_OS}" = "win" ] && [ "${MSYSTEM:-}" = "CLANGARM64" ]; then
+    echo "-lc++ -lunwind -lpthread"
+  elif [ "${TARGET_OS}" = "win" ]; then
+    echo "-lstdc++ -lpthread"
+  fi
+}
+
 build_xz() {
   prepare_tarball "xz" "${XZ_VER}" \
     "https://github.com/tukaani-project/xz/releases/download/v${XZ_VER}/xz-${XZ_VER}.tar.gz" "xz"
@@ -57,6 +88,10 @@ build_zlib() {
   log "♻️ Compiling ZLIB"
   (
     cd "${COMPILED}/zlib-${ZLIB_VER}"
+    # zlib < 1.3 treats TARGET_OS_MAC (set by every modern macOS SDK) as
+    # classic Mac OS and #defines fdopen away, which breaks <stdio.h>.
+    # Backport zlib 1.3's fix: only the MACOS macro means classic Mac OS.
+    perl -pi -e 's/^#if defined\(MACOS\) \|\| defined\(TARGET_OS_MAC\)$/#if defined(MACOS)/' zutil.h
     ./configure --prefix="${SOURCE}" --static
     run_make
   )
@@ -94,7 +129,9 @@ build_lame() {
   log "♻️ Compiling LAME"
   (
     cd "${COMPILED}/lame"
-    configure_static
+    # Only libmp3lame is needed. The lame(.exe) frontend picks up the host's
+    # termcap/ncurses (outside the isolated prefix) and fails to link on MSYS2.
+    configure_static --disable-frontend
     run_make
   )
 }
@@ -133,17 +170,30 @@ build_x265() {
   # SIGILLs on NEON-only arm64 (Graviton2, Altra, Raspberry Pi). Stay on NEON.
   perl -pi -e 's/^\s*find_package\(SVE2?\)\s*$//' "${COMPILED}/x265/source/CMakeLists.txt"
   prepend_include "${COMPILED}/x265/source/dynamicHDR10/json11/json11.cpp" cstdint
+  # x265 < 3.6 sets ARM=1 for aarch64 too, and dynamicHDR10 (HDR10+, 10-bit
+  # pass) then adds 32-bit ARM flags (-mfloat-abi=hard -mfpu=neon -marm
+  # -mcpu=native) that aarch64 compilers reject. 3.6 only sets ARM on 32-bit.
+  perl -pi -e 's/^(\s*)elseif\(ARM\)\s*$/$1elseif(ARM AND NOT ARM64)\n/' \
+    "${COMPILED}/x265/source/dynamicHDR10/CMakeLists.txt"
 
   # x265's aarch64 asm is ELF/Mach-O only; MSYS2 builds it with asm off.
   local asm=()
   if [ "${TARGET_OS}-${TARGET_ARCH}" = "win-arm64" ]; then
     asm=(-DENABLE_ASSEMBLY=OFF)
   fi
+  # x265 < 3.6 ships 8-bit-only aarch64 asm (its headers hard-code the
+  # x265_ symbol prefix), so the 10/12-bit passes fail to compile with asm on.
+  # Keep NEON for the 8-bit library and build the high-bit-depth ones in C.
+  local hbd_asm=(${asm[@]+"${asm[@]}"})
+  if [ "${TARGET_ARCH}" = "arm64" ] &&
+    grep -q '^void x265_pixel_' "${COMPILED}/x265/source/common/aarch64/pixel.h" 2>/dev/null; then
+    hbd_asm=(-DENABLE_ASSEMBLY=OFF)
+  fi
 
   (
     cd "${COMPILED}/x265/source"
     cmake_configure -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DENABLE_SHARED=NO \
-      -DEXPORT_C_API=NO -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF ${asm[@]+"${asm[@]}"} .
+      -DEXPORT_C_API=NO -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF ${hbd_asm[@]+"${hbd_asm[@]}"} .
     make -j "${JOBS}"
     mv libx265.a libx265_main12.a
     make clean-generated || true
@@ -151,7 +201,7 @@ build_x265() {
 
     cmake_configure -DHIGH_BIT_DEPTH=ON -DMAIN10=ON -DENABLE_HDR10_PLUS=ON \
       -DENABLE_SHARED=NO -DEXPORT_C_API=NO -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF \
-      ${asm[@]+"${asm[@]}"} .
+      ${hbd_asm[@]+"${hbd_asm[@]}"} .
     make -j "${JOBS}"
     mv libx265.a libx265_main10.a
     make clean-generated || true
@@ -172,6 +222,12 @@ build_x265() {
     merge_static_libs libx265.a libx265_main.a libx265_main10.a libx265_main12.a
     make install
   )
+  if [ "${TARGET_OS}" = "win" ]; then
+    # x265.pc copies CMake's implicit C++ link libs, which on MinGW GCC include
+    # -lgcc_s (libgcc_s.a there is the libgcc_s_seh-1.dll import lib). Pin the
+    # static C++ runtime instead, as BtbN/FFmpeg-Builds does.
+    set_pc_libs_private x265.pc "$(cxx_runtime_libs)"
+  fi
 }
 
 build_vpx() {
@@ -221,6 +277,9 @@ build_libpng() {
   log "♻️ Compiling libpng"
   (
     cd "${COMPILED}/libpng-${LIBPNG_VER}"
+    # libpng < 1.6.38 includes Classic Mac OS <fp.h> whenever TARGET_OS_MAC
+    # is defined (every modern macOS SDK). Backport 1.6.38: drop that test.
+    perl -0pi -e 's/ \|\| \\\n    defined\(THINK_C\) \|\| defined\(__SC__\) \|\| defined\(TARGET_OS_MAC\)/ || \\\n    defined(THINK_C) || defined(__SC__)/' pngpriv.h
     configure_static --disable-dependency-tracking --disable-silent-rules
     run_make
   )
@@ -262,7 +321,12 @@ build_freetype() {
   log "♻️ Compiling freetype"
   (
     cd "${COMPILED}/freetype-${FREETYPE_VER}"
-    configure_static --enable-freetype-config
+    # Pin freetype's optional deps instead of letting it probe the host:
+    # zlib/libpng come from our prefix; bzip2 and brotli (only for .bz2 fonts
+    # and WOFF2) would otherwise link the host's libbz2/libbrotli whenever
+    # their -dev packages happen to be installed; harfbuzz is built after it.
+    configure_static --enable-freetype-config --with-zlib=yes --with-png=yes \
+      --with-bzip2=no --with-brotli=no --with-harfbuzz=no
     run_make
   )
 }
@@ -273,11 +337,24 @@ build_fontconfig() {
     "https://www.freedesktop.org/software/fontconfig/release/fontconfig-${FONTCONFIG_VER}.tar.gz" \
     "fontconfig-${FONTCONFIG_VER}"
   log "♻️ Compiling fontconfig"
-  local extra=(--enable-iconv --disable-libxml2 --disable-dependency-tracking --disable-silent-rules --disable-nls --disable-docs --with-libuuid=no)
+  local extra=(--enable-iconv --disable-libxml2 --disable-dependency-tracking --disable-silent-rules --disable-nls --disable-docs --with-libuuid=no --disable-cache-build)
+  if [ "${TARGET_OS}" = "linux" ]; then
+    # Bake the distro's config/cache locations into the static lib; the
+    # default (${SOURCE}/etc/fonts) only exists on the build machine.
+    extra+=(--sysconfdir=/etc --localstatedir=/var --with-templatedir=/usr/share/fontconfig/conf.avail)
+  fi
   (
     cd "${COMPILED}/fontconfig-${FONTCONFIG_VER}"
     configure_static "${extra[@]}"
-    run_make
+    make -j "${JOBS}"
+    if [ "${TARGET_OS}" = "linux" ]; then
+      # Install only the library, headers and .pc; do not touch /etc or /var.
+      make -C fontconfig install
+      make -C src install
+      make install-pkgconfigDATA
+    else
+      make install
+    fi
   )
 }
 
@@ -291,6 +368,11 @@ build_harfbuzz() {
     configure_static
     run_make
   )
+  if [ "${TARGET_OS}" = "win" ]; then
+    # harfbuzz is C++ and its autotools .pc lists neither the C++ runtime nor
+    # winpthreads, so FFmpeg's hb_buffer_create link test fails on MinGW.
+    add_pc_libs_private harfbuzz.pc "$(cxx_runtime_libs)"
+  fi
 }
 
 build_libass() {
@@ -298,9 +380,17 @@ build_libass() {
     "https://github.com/libass/libass/releases/download/${LIBASS_VER}/libass-${LIBASS_VER}.tar.xz" \
     "libass-${LIBASS_VER}"
   log "♻️ Compiling libass"
+  # libass needs a system font provider: CoreText (macOS), DirectWrite
+  # (Windows) or fontconfig (Linux). Only macOS/Windows can skip fontconfig.
+  local extra=()
+  if [ "${TARGET_OS}" = "linux" ]; then
+    extra+=(--enable-fontconfig)
+  else
+    extra+=(--disable-fontconfig)
+  fi
   (
     cd "${COMPILED}/libass-${LIBASS_VER}"
-    configure_static --disable-fontconfig
+    configure_static ${extra[@]+"${extra[@]}"}
     run_make
   )
 }
@@ -387,6 +477,9 @@ build_snappy() {
   log "♻️ Compiling snappy"
   (
     cd "${COMPILED}/snappy"
+    # snappy adds -Werror for any Clang; newer MSYS2/Homebrew clang releases
+    # add warnings that then fail the build. Keep the warnings, drop -Werror.
+    perl -pi -e 's/^(\s*set\(CMAKE_CXX_FLAGS "\$\{CMAKE_CXX_FLAGS\}) -Werror"\)/$1")/' CMakeLists.txt
     cmake_configure -DENABLE_SHARED=OFF -DSNAPPY_BUILD_TESTS=OFF \
       -DSNAPPY_BUILD_BENCHMARKS=OFF .
     run_make
@@ -400,7 +493,9 @@ build_openjpeg() {
   log "♻️ Compiling OpenJPEG"
   (
     cd "${COMPILED}/openjpeg-${OPENJPEG_VER}"
-    cmake_configure -DBUILD_CODEC=OFF -DBUILD_STATIC_LIBS=ON .
+    # OpenJPEG < 2.5.1 only installs libopenjp2.pc by default on UNIX, and
+    # FFmpeg finds it through pkg-config. Ask for it explicitly (no-op later).
+    cmake_configure -DBUILD_CODEC=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_PKGCONFIG_FILES=ON .
     run_make
   )
   remove_installed_shared libopenjp2
@@ -409,24 +504,36 @@ build_openjpeg() {
 build_aom() {
   prepare_git "aom" "${AOM_TAG}" "https://aomedia.googlesource.com/aom.git" "aom"
   log "♻️ Compiling libaom"
-  local extra=()
-  if [ "${TARGET_OS}" = "macos" ] && [ "${TARGET_ARCH}" = "arm64" ]; then
-    extra+=(-DCONFIG_RUNTIME_CPU_DETECT=0)
-  fi
+  # Keep runtime CPU detection on everywhere. With it off, aom >= 3.9 calls
+  # the best *compiled* flavor directly (SVE/SVE2 on arm64), which SIGILLs on
+  # Apple Silicon and on NEON-only arm64 hosts. aom 3.9 detects features via
+  # sysctlbyname on macOS, getauxval on Linux, IsProcessorFeaturePresent on
+  # Windows; aom 3.5 reports plain NEON on Apple (and MinGW, patched below).
   (
     cd "${COMPILED}/aom"
     # NASM 3.x moved -Ox from `nasm -hf` to `nasm -hO`; backport upstream
     # aom 6d2b7f71b9 (in v3.14+) so Homebrew/MSYS2 NASM 3 passes test_nasm.
-    perl -pi -e 's/^(\s*)if\(NOT "\$\{nasm_helptext\}" MATCHES "-Ox"\)/$1execute_process(COMMAND \${CMAKE_ASM_NASM_COMPILER} -hO OUTPUT_VARIABLE nasm_helptext_o ERROR_QUIET)\n$1if(NOT "\${nasm_helptext}\${nasm_helptext_o}" MATCHES "-Ox")/' \
+    # Reuse the variable of the existing -hf call (AS_EXECUTABLE in aom 3.5,
+    # CMAKE_ASM_NASM_COMPILER in aom 3.9).
+    perl -0pi -e 's/(execute_process\(COMMAND (\$\{\w+\}) -hf\s+OUTPUT_VARIABLE nasm_helptext\)\n\n)( *)if\(NOT "\$\{nasm_helptext\}" MATCHES "-Ox"\)/$1$3execute_process(COMMAND $2 -hO OUTPUT_VARIABLE nasm_helptext_o ERROR_QUIET)\n$3if(NOT "\${nasm_helptext}\${nasm_helptext_o}" MATCHES "-Ox")/' \
       build/cmake/aom_optimization.cmake
     grep -q 'nasm_helptext_o' build/cmake/aom_optimization.cmake ||
       die "libaom aom_optimization.cmake no longer matches the NASM 3 patch"
+    # aom < 3.8 (aom_ports/arm_cpudetect.c) only detects arm CPU features with
+    # MSVC, Android, Linux or Apple and #errors on MinGW. Those versions have
+    # no SVE code, so report plain NEON (baseline on AArch64) like Apple does.
+    if [ -f aom_ports/arm_cpudetect.c ]; then
+      perl -pi -e 's/^#if !CONFIG_RUNTIME_CPU_DETECT \|\| defined\(__APPLE__\)$/#if !CONFIG_RUNTIME_CPU_DETECT || defined(__APPLE__) || (defined(_WIN32) \&\& !defined(_MSC_VER))/' \
+        aom_ports/arm_cpudetect.c
+      grep -q 'defined(_WIN32) && !defined(_MSC_VER)' aom_ports/arm_cpudetect.c ||
+        die "libaom arm_cpudetect.c no longer matches the MinGW patch"
+    fi
     rm -rf aom_build
     mkdir aom_build
     cd aom_build
     cmake_configure "${COMPILED}/aom" -DENABLE_TESTS=0 -DENABLE_EXAMPLES=0 \
       -DENABLE_TOOLS=0 -DENABLE_DOCS=0 -DLIBTYPE=STATIC \
-      -DAOM_TARGET_CPU="$(aom_cpu)" ${extra[@]+"${extra[@]}"}
+      -DAOM_TARGET_CPU="$(aom_cpu)"
     run_make
   )
 }
@@ -455,7 +562,12 @@ build_zimg() {
     cd "${COMPILED}/zimg-release-${ZIMG_VER}"
     prepend_include src/zimg/api/zimg.cpp exception
     ./autogen.sh
-    configure_static
+    local stl=()
+    if [ "${TARGET_OS}" = "win" ]; then
+      # zimg.pc defaults to Libs.private: -lstdc++ (wrong runtime on LLVM MinGW).
+      stl=(STL_LIBS="$(cxx_runtime_libs)")
+    fi
+    configure_static ${stl[@]+"${stl[@]}"}
     run_make
   )
 }
@@ -556,4 +668,76 @@ build_all_deps() {
   build_kvazaar
   build_udfread
   build_libbluray
+}
+
+platform_build_script() {
+  case "${TARGET_OS}" in
+    macos) echo "${SCRIPTS_DIR}/macos/build.sh" ;;
+    linux) echo "${SCRIPTS_DIR}/linux/build.sh" ;;
+    win) echo "${SCRIPTS_DIR}/windows/build.sh" ;;
+    *) die "No build script for ${TARGET_OS}" ;;
+  esac
+}
+
+# Hash of everything that can change the contents of ${SOURCE}: the recipes,
+# the pinned versions and source locks, the target, the prefix path baked into
+# .pc/.la files, the build flags and the toolchain versions. ffmpeg.sh is left
+# out on purpose: FFmpeg-only changes must not force a dependency rebuild.
+deps_fingerprint() {
+  {
+    echo "deps-fingerprint-v1"
+    echo "target=${TARGET_OS}-${TARGET_ARCH} hardcoded=${USE_HARDCODED} prefix=${SOURCE}"
+    local file
+    for file in "${LIB_DIR}/common.sh" "${LIB_DIR}/deps.sh" "${LIB_DIR}/versions.sh" \
+      "$(platform_build_script)" "${SOURCE_CHECKSUMS}" "${SOURCE_GIT_LOCKS}"; do
+      echo "$(basename "${file}") $(sha256_file "${file}")"
+    done
+    echo "CC=${CC:-} CXX=${CXX:-} MSYSTEM=${MSYSTEM:-} HOST=${HOST_TRIPLET}"
+    echo "CFLAGS=${CFLAGS:-} CXXFLAGS=${CXXFLAGS:-} CPPFLAGS=${CPPFLAGS:-} LDFLAGS=${LDFLAGS:-}"
+    echo "CMAKE=${CMAKE_PLATFORM_ARGS[*]:-}"
+    ${CC} --version 2>&1 || true
+    ${CXX} --version 2>&1 || true
+    cmake --version 2>&1 || true
+    nasm -v 2>&1 || true
+    case "${TARGET_OS}" in
+      macos) xcrun --show-sdk-version 2>&1 || true ;;
+      linux) ldd --version 2>&1 | head -n 1 || true ;;
+      win)
+        # The CRT and Windows headers are baked into every static lib.
+        pacman -Q "${MINGW_PACKAGE_PREFIX:-}-crt" "${MINGW_PACKAGE_PREFIX:-}-headers" \
+          "${MINGW_PACKAGE_PREFIX:-}-winpthreads" 2>&1 || true
+        ;;
+    esac
+  } | sha256_stdin
+}
+
+# Build every dependency into ${SOURCE}, or, with FFMPEG_REUSE_DEPS=1, keep a
+# prefix left by an earlier build (or restored by CI) whose fingerprint still
+# matches. A missing or stale prefix is wiped and rebuilt from scratch.
+build_or_reuse_deps() {
+  local stamp="${SOURCE}/.deps-fingerprint"
+  local fingerprint
+  fingerprint=$(deps_fingerprint)
+  if [ "${FFMPEG_REUSE_DEPS:-0}" = "1" ] && [ -f "${stamp}" ] &&
+    [ "$(cat "${stamp}")" = "${fingerprint}" ]; then
+    log "♻️ Reusing dependency prefix ${SOURCE} (fingerprint ${fingerprint:0:12})"
+    run_prepare_prefix
+    return 0
+  fi
+  if [ "${FFMPEG_REUSE_DEPS:-0}" = "1" ]; then
+    log "♻️ No reusable dependency prefix (fingerprint ${fingerprint:0:12}); building all dependencies"
+  fi
+  rm -rf "${SOURCE}"
+  mkdir -p "${SOURCE}"
+  run_prepare_prefix
+  build_all_deps
+  printf '%s\n' "${fingerprint}" > "${stamp}"
+}
+
+# Platform scripts may define prepare_prefix() to seed ${SOURCE} before the
+# dependencies build (it also runs when a prefix is reused).
+run_prepare_prefix() {
+  if declare -F prepare_prefix >/dev/null; then
+    prepare_prefix
+  fi
 }

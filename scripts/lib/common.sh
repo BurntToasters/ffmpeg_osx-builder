@@ -1,6 +1,9 @@
 # Shared helpers for native FFmpeg builds. Requires bash.
 
 set -euo pipefail
+# If SHELLOPTS/BASHOPTS came in via the environment, bash re-exports them with
+# our errexit/nounset/pipefail, which breaks every autoconf ./configure.
+export -n SHELLOPTS BASHOPTS 2>/dev/null || true
 
 LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SCRIPTS_DIR=$(cd "${LIB_DIR}/.." && pwd)
@@ -113,6 +116,16 @@ sha256_file() {
     shasum -a 256 "$1" | awk '{ print $1 }'
   else
     die "Need sha256sum or shasum to verify archives."
+  fi
+}
+
+sha256_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | awk '{ print $1 }'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 | awk '{ print $1 }'
+  else
+    die "Need sha256sum or shasum."
   fi
 }
 
@@ -260,7 +273,15 @@ setup_workspace() {
 
   SOURCE="${WORK_ROOT}/sw"
   COMPILED="${WORK_ROOT}/compile"
-  rm -rf "${SOURCE}" "${COMPILED}"
+  # FFmpeg installs outside ${SOURCE} so that ${SOURCE} holds only the
+  # dependency prefix, which FFMPEG_REUSE_DEPS=1 may keep between builds.
+  FFMPEG_PREFIX="${WORK_ROOT}/ffmpeg"
+  if [ "${FFMPEG_REUSE_DEPS:-0}" = "1" ]; then
+    # build_or_reuse_deps checks the prefix fingerprint and wipes it if stale.
+    rm -rf "${COMPILED}" "${FFMPEG_PREFIX}"
+  else
+    rm -rf "${SOURCE}" "${COMPILED}" "${FFMPEG_PREFIX}"
+  fi
   mkdir -p "${SOURCE}" "${COMPILED}"
   log "📂 Workspace ${WORKSPACE_KIND}: ${WORK_ROOT}"
 }
@@ -268,8 +289,9 @@ setup_workspace() {
 cleanup_workspace() {
   if [ "${WORKSPACE_KIND}" = "ramdisk" ]; then
     cleanup_ramdisk
-  elif [ -n "${COMPILED:-}" ] && [ -d "${COMPILED}" ]; then
-    rm -rf "${COMPILED}"
+  else
+    [ -z "${COMPILED:-}" ] || rm -rf "${COMPILED}"
+    [ -z "${FFMPEG_PREFIX:-}" ] || rm -rf "${FFMPEG_PREFIX}"
   fi
 }
 
@@ -484,16 +506,22 @@ prepare_git() {
   expected_commit=$(expected_git_commit "${name}" "${tag}")
 
   log "📥 Preparing ${name} (git ref ${tag})..."
-  if [ ! -d "${SRC_CACHE}/${name}" ]; then
-    git -c core.longpaths=true clone "${url}" "${SRC_CACHE}/${name}"
+  # Recent git runs `git maintenance --auto` detached after fetch; it creates
+  # and deletes .git/objects/maintenance.lock while cp -R below is copying.
+  local repo="${SRC_CACHE}/${name}"
+  local nogc=(-c maintenance.auto=false -c gc.auto=0 -c core.longpaths=true)
+  if [ ! -d "${repo}" ]; then
+    git "${nogc[@]}" clone "${url}" "${repo}"
   else
-    git -C "${SRC_CACHE}/${name}" remote set-url origin "${url}"
+    git "${nogc[@]}" -C "${repo}" remote set-url origin "${url}"
   fi
+  git -C "${repo}" config maintenance.auto false
+  git -C "${repo}" config gc.auto 0
 
-  git -C "${SRC_CACHE}/${name}" fetch --all --tags --prune
-  git -C "${SRC_CACHE}/${name}" checkout --detach "${expected_commit}"
+  git "${nogc[@]}" -C "${repo}" fetch --all --tags --prune
+  git "${nogc[@]}" -C "${repo}" checkout --detach "${expected_commit}"
   local actual_commit
-  actual_commit=$(git -C "${SRC_CACHE}/${name}" rev-parse HEAD)
+  actual_commit=$(git -C "${repo}" rev-parse HEAD)
   if [ "${actual_commit}" != "${expected_commit}" ]; then
     die "Git source lock mismatch for ${name}: expected ${expected_commit}, got ${actual_commit}"
   fi
@@ -571,11 +599,11 @@ merge_static_libs() {
 install_artifacts() {
   mkdir -p "${BIN_OUT}"
   if [ "${TARGET_OS}" = "win" ]; then
-    cp "${SOURCE}/bin/ffmpeg.exe" "${BIN_OUT}/ffmpeg.exe"
-    cp "${SOURCE}/bin/ffprobe.exe" "${BIN_OUT}/ffprobe.exe"
+    cp "${FFMPEG_PREFIX}/bin/ffmpeg.exe" "${BIN_OUT}/ffmpeg.exe"
+    cp "${FFMPEG_PREFIX}/bin/ffprobe.exe" "${BIN_OUT}/ffprobe.exe"
   else
-    cp "${SOURCE}/bin/ffmpeg" "${BIN_OUT}/ffmpeg"
-    cp "${SOURCE}/bin/ffprobe" "${BIN_OUT}/ffprobe"
+    cp "${FFMPEG_PREFIX}/bin/ffmpeg" "${BIN_OUT}/ffmpeg"
+    cp "${FFMPEG_PREFIX}/bin/ffprobe" "${BIN_OUT}/ffprobe"
     chmod +x "${BIN_OUT}/ffmpeg" "${BIN_OUT}/ffprobe"
   fi
   log "💾 Saved binaries to ${BIN_OUT}"
