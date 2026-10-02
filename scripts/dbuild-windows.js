@@ -566,6 +566,22 @@ function ensureHostRunTree(hostStage, runId) {
   fs.mkdirSync(hostRun, { recursive: false });
   fs.mkdirSync(path.join(hostRun, "artifacts"), { recursive: true });
   fs.mkdirSync(hostLogDir, { recursive: true });
+  if (!fs.lstatSync(hostLogDir).isDirectory()) {
+    throw new Error(`Refusing non-directory shared logs root: ${hostLogDir}`);
+  }
+  const owner = path.join(hostLogDir, ".dbuild-owner");
+  if (fs.existsSync(owner)) {
+    if (!fs.lstatSync(owner).isFile() || fs.readFileSync(owner, "utf8").trim() !== OWNER_TEXT) {
+      throw new Error(`Refusing shared logs root with an unknown owner marker: ${hostLogDir}`);
+    }
+  } else {
+    // The host creates this folder before the guest checks ownership. Only
+    // adopt empty folders left by older runs; never claim unrelated log files.
+    if (fs.readdirSync(hostLogDir).length > 0) {
+      throw new Error(`Refusing unowned shared logs root: ${hostLogDir}`);
+    }
+    fs.writeFileSync(owner, OWNER_TEXT, { encoding: "utf8", flag: "wx" });
+  }
   return { hostRun, hostLogDir };
 }
 
@@ -654,8 +670,17 @@ function Ensure-OwnedDirectory([string] $directory, [string] $marker, [string] $
 }
 
 function Git-Text([string[]] $arguments) {
-  $output = & git @arguments 2>&1
-  if ($LASTEXITCODE -ne 0) { throw ("git failed: {0} {1}" -f ($arguments -join ' '), ($output | Out-String)) }
+  # Windows PowerShell 5.1 promotes native stderr to an error record. Git
+  # clone/fetch progress is normal stderr, so judge success by its exit code.
+  $previousErrorAction = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = 'Continue'
+    $output = & git @arguments 2>&1
+    $gitExitCode = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $previousErrorAction
+  }
+  if ($null -eq $gitExitCode -or $gitExitCode -ne 0) { throw ("git failed: {0} {1}" -f ($arguments -join ' '), ($output | Out-String)) }
   return (($output | Out-String).Trim())
 }
 
