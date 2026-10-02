@@ -277,6 +277,35 @@ function guestSync(vm, script, { allowFailure = false } = {}) {
   return prlSync(guestPowerShellArgs(vm, script), { allowFailure });
 }
 
+function stageGuestScript(options, script) {
+  const name = `.dbuild-script-${process.pid}-${crypto.randomBytes(8).toString("hex")}.ps1`;
+  const hostScript = path.join(options.hostStage, name);
+  const guestScript = winJoin(options.guestStage, name);
+  // Parallels rejects long guest command lines with a misleading session
+  // error. Keep only a short launcher in argv, with the body in a shared file.
+  const launcher = [
+    "$ErrorActionPreference = 'Stop'",
+    `& ${psLiteral(guestScript, "guest script path")}`,
+    "if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }",
+  ].join("; ");
+  const args = guestPowerShellArgs(options.vm, launcher);
+  // Windows PowerShell 5.1 needs the UTF-8 BOM for non-ASCII paths in scripts.
+  fs.writeFileSync(hostScript, `\ufeff${script}`, { encoding: "utf8", flag: "wx" });
+  return {
+    args,
+    cleanup() { fs.rmSync(hostScript, { force: true }); },
+  };
+}
+
+function guestFileSync(options, script) {
+  const staged = stageGuestScript(options, script);
+  try {
+    return prlSync(staged.args);
+  } finally {
+    staged.cleanup();
+  }
+}
+
 const GUEST_PROBE_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
   "Write-Output 'dbuild-guest-ok'",
@@ -402,7 +431,7 @@ Require-Command 'npm'
 Require-Command 'git'
 & node '--version' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Node.js could not execute' }
-$nodeMajor = [int](& node '-p' 'process.versions.node.split(".")[0]')
+$nodeMajor = [int](& node '-p' 'parseInt(process.versions.node)')
 if ($LASTEXITCODE -ne 0 -or $nodeMajor -lt 18) { throw 'Node.js 18 or newer is required' }
 & npm '--version' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'npm could not execute' }
@@ -472,7 +501,7 @@ function runPreflight(options) {
     if (!/dbuild-shared-folder-ok/i.test(textOf(shared))) {
       throw new Error(`Shared folder check returned no success marker.\n${textOf(shared)}`);
     }
-    const tools = guestSync(options.vm, toolCheckScript());
+    const tools = guestFileSync(options, toolCheckScript());
     if (!/dbuild-toolchain-ok/i.test(textOf(tools))) {
       throw new Error(`Guest toolchain check returned no success marker.\n${textOf(tools)}`);
     }
@@ -828,33 +857,25 @@ function prefixedLogger(logPath, prefix) {
   return { feed, finish };
 }
 
-function runTarget(options, paths, target) {
+async function runTarget(options, paths, target) {
   const hostLog = paths.targets[target.arch].hostLog;
   const logger = prefixedLogger(hostLog, target.label);
-  const args = guestPowerShellArgs(options.vm, targetGuestScript(options, paths, target));
+  let staged;
 
-  return new Promise((resolve) => {
-    let child;
-    let spawnError = null;
-    try {
-      child = spawn(PRLCTL, args, {
+  try {
+    staged = stageGuestScript(options, targetGuestScript(options, paths, target));
+    return await new Promise((resolve) => {
+      let spawnError = null;
+      const child = spawn(PRLCTL, staged.args, {
         cwd: REPO_ROOT,
         env: process.env,
         stdio: ["ignore", "pipe", "pipe"],
       });
-    } catch (error) {
-      spawnError = error;
-    }
-    if (!child) {
-      void logger.finish().then(() => resolve({ target, ok: false, error: spawnError || new Error("spawn failed") }));
-      return;
-    }
 
-    child.stdout.on("data", (data) => logger.feed(data, false));
-    child.stderr.on("data", (data) => logger.feed(data, true));
-    child.on("error", (error) => { spawnError = error; });
-    child.on("close", (code, signal) => {
-      void logger.finish().then(() => {
+      child.stdout.on("data", (data) => logger.feed(data, false));
+      child.stderr.on("data", (data) => logger.feed(data, true));
+      child.on("error", (error) => { spawnError = error; });
+      child.on("close", (code, signal) => {
         if (spawnError) {
           resolve({ target, ok: false, error: spawnError });
           return;
@@ -870,7 +891,13 @@ function runTarget(options, paths, target) {
         resolve({ target, ok: true });
       });
     });
-  });
+  } finally {
+    try {
+      await logger.finish();
+    } finally {
+      if (staged) staged.cleanup();
+    }
+  }
 }
 
 function buildGuestPaths(options, hostRun, runId) {
@@ -988,7 +1015,7 @@ async function runWave(options) {
           `🧮 Windows guest reports ${processorCount} vCPU(s); using ${guestJobs} job(s) per concurrent target (requested ${options.jobs}, cap ${Math.max(1, Math.floor(processorCount / 2))}).`,
         );
         const waveOptions = { ...options, jobs: guestJobs };
-        const prepared = guestSync(options.vm, prepareGuestScript(options, paths, head));
+        const prepared = guestFileSync(options, prepareGuestScript(options, paths, head));
         if (!/dbuild-guest-workspace-ok/i.test(textOf(prepared))) {
           throw new Error(`Guest workspace preparation returned no success marker.\n${textOf(prepared)}`);
         }
