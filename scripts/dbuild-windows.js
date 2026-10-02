@@ -12,6 +12,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { loadDbuildEnv } = require("./lib/dbuild-env");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const PRLCTL = process.env.DBUILD_PRLCTL || "prlctl";
@@ -1041,6 +1042,7 @@ async function main() {
     return;
   }
   assertMacArm64();
+  loadDbuildEnv(REPO_ROOT);
   const options = { ...optionsFromEnv(), ...parsed };
   if (parsed.command === "preflight") {
     await runPreflight(options);

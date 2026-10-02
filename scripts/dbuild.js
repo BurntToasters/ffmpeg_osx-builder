@@ -6,6 +6,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { loadDbuildEnv } = require("./lib/dbuild-env");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const DIST_DIR = path.join(REPO_ROOT, "dist");
@@ -692,6 +693,7 @@ async function main(argv = process.argv.slice(2)) {
   let failure = null;
 
   try {
+    loadDbuildEnv(REPO_ROOT);
     assertMacArm64Host();
     assertCleanWorktree();
     version = releaseVersion();
