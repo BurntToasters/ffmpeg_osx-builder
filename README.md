@@ -50,6 +50,27 @@ and the platform setup tools. Use `DBUILD_JOBS_PER_TARGET` to override the
 automatically bounded compile threads. Results and checksums are written to
 `dist/dbuild-report.json`.
 
+To select your Parallels VM persistently, copy `.env.example` to `.env` in the
+repository root, then set `DBUILD_WINDOWS_VM` to the exact name shown by
+`prlctl list --all`:
+
+```bash
+cp .env.example .env
+```
+
+For example, `.env` can contain:
+
+```dotenv
+DBUILD_WINDOWS_VM=win-ffmpeg-builder
+```
+
+Both `npm run dbuild` and `node scripts/dbuild-windows.js preflight` read this
+setting automatically, regardless of the terminal's current directory. An
+existing environment variable takes precedence. VM names with spaces work;
+single or double quotes are optional. `.env` is ignored by Git and excluded
+from the Docker image build context; `.env.example` is tracked. If neither
+the file nor the environment specifies a VM, the default remains `Debug-Win`.
+
 Pass `--use-hardcoded` after `--` to pin the older dependency table:
 
 ```bash
