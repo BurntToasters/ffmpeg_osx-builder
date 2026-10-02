@@ -693,6 +693,7 @@ deps_fingerprint() {
       echo "$(basename "${file}") $(sha256_file "${file}")"
     done
     echo "CC=${CC:-} CXX=${CXX:-} MSYSTEM=${MSYSTEM:-} HOST=${HOST_TRIPLET}"
+    echo "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}"
     echo "CFLAGS=${CFLAGS:-} CXXFLAGS=${CXXFLAGS:-} CPPFLAGS=${CPPFLAGS:-} LDFLAGS=${LDFLAGS:-}"
     echo "CMAKE=${CMAKE_PLATFORM_ARGS[*]:-}"
     ${CC} --version 2>&1 || true

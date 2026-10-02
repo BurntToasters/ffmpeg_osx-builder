@@ -149,6 +149,14 @@ detect_jobs() {
   fi
 }
 
+validate_positive_integer() {
+  local name=$1
+  local value=$2
+  if [[ ! "${value}" =~ ^[1-9][0-9]*$ ]]; then
+    die "${name} must be a positive integer (got '${value}')."
+  fi
+}
+
 macos_total_ram() {
   sysctl -n hw.memsize
 }
@@ -225,7 +233,21 @@ init_build() {
   # shellcheck source=versions.sh
   source "${LIB_DIR}/versions.sh"
 
-  SRC_CACHE="${REPO_DIR}/src_cache"
+  if [ -n "${FFMPEG_SRC_CACHE:-}" ]; then
+    # The cache may be shared by repeated builds, but each concurrent dbuild
+    # target supplies its own directory.  Reject control characters before the
+    # path reaches mkdir/curl so a malformed environment cannot alter a shell
+    # command's meaning.
+    case "${FFMPEG_SRC_CACHE}" in
+      *$'\n'*|*$'\r'*|*$'\t'*)
+        die "FFMPEG_SRC_CACHE contains a control character."
+        ;;
+    esac
+    SRC_CACHE="${FFMPEG_SRC_CACHE}"
+  else
+    SRC_CACHE="${REPO_DIR}/src_cache"
+  fi
+  [ -n "${SRC_CACHE}" ] || die "FFMPEG_SRC_CACHE must not be empty."
   SOURCE_CHECKSUMS="${REPO_DIR}/source-checksums.sha256"
   SOURCE_GIT_LOCKS="${REPO_DIR}/source-git-locks.txt"
   BIN_OUT="${REPO_DIR}/bin/${TARGET_OS}/${TARGET_ARCH}"
@@ -246,7 +268,13 @@ init_build() {
     log "🚀 Using latest stable/tested dependency versions."
   fi
 
-  JOBS=$(detect_jobs)
+  if [ -n "${FFMPEG_BUILD_JOBS:-}" ]; then
+    validate_positive_integer FFMPEG_BUILD_JOBS "${FFMPEG_BUILD_JOBS}"
+    JOBS="${FFMPEG_BUILD_JOBS}"
+  else
+    JOBS=$(detect_jobs)
+    validate_positive_integer detected_jobs "${JOBS}"
+  fi
   log "🚀 Using up to ${JOBS} compile threads."
 }
 
@@ -317,11 +345,19 @@ prepend_path() {
 require_host_tools() {
   local missing=()
   local tool
-  for tool in cmake nasm autoconf automake make git curl perl tar; do
+  for tool in cmake autoconf automake make git curl perl tar; do
     if ! command -v "${tool}" >/dev/null 2>&1; then
       missing+=("${tool}")
     fi
   done
+  # The CLANGARM64 MSYS2 environment does not currently ship a usable NASM
+  # binary.  win/arm64 recipes disable assembly where needed; every other
+  # target still requires NASM.
+  if [ "${TARGET_OS}" != "win" ] || [ "${TARGET_ARCH}" != "arm64" ]; then
+    if ! command -v nasm >/dev/null 2>&1; then
+      missing+=("nasm")
+    fi
+  fi
   if command -v pkg-config >/dev/null 2>&1; then
     :
   elif command -v pkgconf >/dev/null 2>&1; then

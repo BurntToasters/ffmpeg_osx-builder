@@ -15,6 +15,9 @@ require_os macos
 init_build "$@"
 require_arch
 
+# Keep every dependency and final binary runnable on macOS 15 and newer.
+export MACOSX_DEPLOYMENT_TARGET=15.0
+
 BREW_PREFIX=$(brew --prefix 2>/dev/null || echo "/opt/homebrew")
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:${BREW_PREFIX}/bin:${PATH}"
 
@@ -38,12 +41,13 @@ if [ "${TARGET_ARCH}" = "x64" ]; then
   export CXX="/usr/bin/clang++ -arch x86_64"
   export OBJC="/usr/bin/clang -arch x86_64"
   # Setting CFLAGS replaces autoconf's default "-g -O2", so keep -O2 explicit.
-  export CFLAGS="-O2 -arch x86_64"
-  export CXXFLAGS="-O2 -arch x86_64"
+  export CFLAGS="-O2 -arch x86_64 -mmacosx-version-min=15.0"
+  export CXXFLAGS="-O2 -arch x86_64 -mmacosx-version-min=15.0"
   export CPPFLAGS="-arch x86_64 -I${SOURCE}/include"
-  export LDFLAGS="-arch x86_64 -L${SOURCE}/lib"
+  export LDFLAGS="-arch x86_64 -mmacosx-version-min=15.0 -L${SOURCE}/lib"
   CMAKE_PLATFORM_ARGS=(
     -DCMAKE_OSX_ARCHITECTURES=x86_64
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
     -DCMAKE_C_COMPILER=/usr/bin/clang
     -DCMAKE_CXX_COMPILER=/usr/bin/clang++
     -DCMAKE_C_FLAGS="-arch x86_64"
@@ -52,23 +56,27 @@ if [ "${TARGET_ARCH}" = "x64" ]; then
     -DCMAKE_SHARED_LINKER_FLAGS="-arch x86_64"
     -DCMAKE_IGNORE_PATH="${CMAKE_IGNORE_PATH}"
   )
-  FFMPEG_EXTRA_CFLAGS=(-arch x86_64)
-  FFMPEG_EXTRA_LDFLAGS=(-arch x86_64 -framework VideoToolbox)
+  FFMPEG_EXTRA_CFLAGS=(-arch x86_64 -mmacosx-version-min=15.0)
+  FFMPEG_EXTRA_LDFLAGS=(-arch x86_64 -mmacosx-version-min=15.0 -framework VideoToolbox)
   FFMPEG_EXTRA_LIBS=(-liconv -lc++ -framework CoreText)
   FFMPEG_PLATFORM_FLAGS=(--target-os=darwin --enable-videotoolbox)
 else
   export CC=/usr/bin/clang
   export CXX=/usr/bin/clang++
-  unset CFLAGS CXXFLAGS || true
+  # Setting CFLAGS replaces autoconf's default "-g -O2", so keep -O2 explicit.
+  export CFLAGS="-O2 -mmacosx-version-min=15.0"
+  export CXXFLAGS="-O2 -mmacosx-version-min=15.0"
   export CPPFLAGS="-I${SOURCE}/include"
-  export LDFLAGS="-L${SOURCE}/lib"
+  export LDFLAGS="-mmacosx-version-min=15.0 -L${SOURCE}/lib"
   CMAKE_PLATFORM_ARGS=(
     -DCMAKE_OSX_ARCHITECTURES=arm64
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
     -DCMAKE_C_COMPILER=/usr/bin/clang
     -DCMAKE_CXX_COMPILER=/usr/bin/clang++
     -DCMAKE_IGNORE_PATH="${CMAKE_IGNORE_PATH}"
   )
-  FFMPEG_EXTRA_LDFLAGS=(-framework VideoToolbox)
+  FFMPEG_EXTRA_CFLAGS=(-mmacosx-version-min=15.0)
+  FFMPEG_EXTRA_LDFLAGS=(-mmacosx-version-min=15.0 -framework VideoToolbox)
   FFMPEG_EXTRA_LIBS=(-liconv -lc++ -framework CoreText)
   FFMPEG_PLATFORM_FLAGS=(--target-os=darwin --enable-videotoolbox --enable-neon)
 fi

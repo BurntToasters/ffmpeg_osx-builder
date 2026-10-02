@@ -29,10 +29,36 @@ run() {
   fi
 }
 
+assert_macos_min_version() {
+  local binary=$1
+  local versions
+  versions=$(otool -l "${binary}" | awk '
+    $1 == "cmd" {
+      command = $2
+      next
+    }
+    command == "LC_BUILD_VERSION" && $1 == "minos" {
+      print $2
+      command = ""
+      next
+    }
+    command == "LC_VERSION_MIN_MACOSX" && $1 == "version" {
+      print $2
+      command = ""
+    }
+  ')
+  [ -n "${versions}" ] || fail "$(basename "${binary}") has no macOS minimum-version load command"
+  while IFS= read -r version; do
+    [ "${version}" = "15.0" ] ||
+      fail "$(basename "${binary}") minimum macOS version is ${version}, expected 15.0"
+  done <<< "${versions}"
+}
+
 echo "== linked libraries"
 case "${os}" in
   macos)
     for bin in "${ffmpeg}" "${ffprobe}"; do
+      assert_macos_min_version "${bin}"
       otool -L "${bin}"
       # Apple frameworks plus the libraries the builder links on purpose
       # (-liconv -lc++ and libSystem). Any other /usr/lib dylib (e.g. libbz2)
