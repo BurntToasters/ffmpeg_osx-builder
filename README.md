@@ -6,7 +6,7 @@ Release archives match the `examples/` layout: a flat 7z named `ffmpeg_<os>_<arc
 
 ## Prerequisites
 
-1. **Node.js 18+**
+1. **Node.js 26.13.0 LTS** (supports `^24.22.1 || >=26.13.0`, npm `>=12.2.1`)
 2. **Vendored FFmpeg** in `./ffmpeg_src` (this repo already vendors 9.0.2)
 3. Platform bootstrap, then `npm run setup:*` for the rest of the host toolchain:
 

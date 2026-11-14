@@ -95,8 +95,13 @@ function assertMacArm64() {
       `dbuild-windows runs only on a macOS arm64 host (found ${process.platform}/${process.arch}).`,
     );
   }
-  if (Number.parseInt(process.versions.node.split(".")[0], 10) < 18) {
-    throw new Error(`Node.js 18 or newer is required (found ${process.versions.node}).`);
+  const [nodeMajor, nodeMinor, nodePatch] = process.versions.node.split(".").map((part) => Number.parseInt(part, 10));
+  const supportedNode =
+    (nodeMajor === 24 && (nodeMinor > 22 || (nodeMinor === 22 && nodePatch >= 1))) ||
+    nodeMajor > 26 ||
+    (nodeMajor === 26 && nodeMinor >= 13);
+  if (!supportedNode) {
+    throw new Error(`Node.js ^24.22.1 || >=26.13.0 is required (found ${process.versions.node}).`);
   }
 }
 
@@ -429,12 +434,23 @@ function Require-Command([string] $name) {
 Require-Command 'node'
 Require-Command 'npm'
 Require-Command 'git'
-& node '--version' | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'Node.js could not execute' }
-$nodeMajor = [int](& node '-p' 'parseInt(process.versions.node)')
-if ($LASTEXITCODE -ne 0 -or $nodeMajor -lt 18) { throw 'Node.js 18 or newer is required' }
-& npm '--version' | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'npm could not execute' }
+$nodeRaw = (& node '--version')
+if ($LASTEXITCODE -ne 0 -or $null -eq $nodeRaw) { throw 'Node.js could not execute' }
+$nodeParts = ($nodeRaw -replace '^v', '').Trim().Split('.') | ForEach-Object { [int]($_ -replace '\D.*$', '') }
+$nodeOk = ($nodeParts.Count -ge 3) -and (
+  ($nodeParts[0] -eq 24 -and ($nodeParts[1] -gt 22 -or ($nodeParts[1] -eq 22 -and $nodeParts[2] -ge 1))) -or
+  $nodeParts[0] -gt 26 -or
+  ($nodeParts[0] -eq 26 -and $nodeParts[1] -ge 13)
+)
+if (-not $nodeOk) { throw "Node.js ^24.22.1 || >=26.13.0 is required (found $($nodeRaw.Trim()))" }
+$npmRaw = (& npm '--version')
+if ($LASTEXITCODE -ne 0 -or $null -eq $npmRaw) { throw 'npm could not execute' }
+$npmParts = $npmRaw.Trim().Split('.') | ForEach-Object { [int]($_ -replace '\D.*$', '') }
+$npmOk = ($npmParts.Count -ge 3) -and (
+  $npmParts[0] -gt 12 -or
+  ($npmParts[0] -eq 12 -and ($npmParts[1] -gt 2 -or ($npmParts[1] -eq 2 -and $npmParts[2] -ge 1)))
+)
+if (-not $npmOk) { throw "npm >=12.2.1 is required (found $($npmRaw.Trim()))" }
 & git '--version' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Git could not execute' }
 
@@ -566,6 +582,22 @@ function ensureHostRunTree(hostStage, runId) {
   fs.mkdirSync(hostRun, { recursive: false });
   fs.mkdirSync(path.join(hostRun, "artifacts"), { recursive: true });
   fs.mkdirSync(hostLogDir, { recursive: true });
+  if (!fs.lstatSync(hostLogDir).isDirectory()) {
+    throw new Error(`Refusing non-directory shared logs root: ${hostLogDir}`);
+  }
+  const owner = path.join(hostLogDir, ".dbuild-owner");
+  if (fs.existsSync(owner)) {
+    if (!fs.lstatSync(owner).isFile() || fs.readFileSync(owner, "utf8").trim() !== OWNER_TEXT) {
+      throw new Error(`Refusing shared logs root with an unknown owner marker: ${hostLogDir}`);
+    }
+  } else {
+    // The host creates this folder before the guest checks ownership. Only
+    // adopt empty folders left by older runs; never claim unrelated log files.
+    if (fs.readdirSync(hostLogDir).length > 0) {
+      throw new Error(`Refusing unowned shared logs root: ${hostLogDir}`);
+    }
+    fs.writeFileSync(owner, OWNER_TEXT, { encoding: "utf8", flag: "wx" });
+  }
   return { hostRun, hostLogDir };
 }
 
@@ -654,8 +686,17 @@ function Ensure-OwnedDirectory([string] $directory, [string] $marker, [string] $
 }
 
 function Git-Text([string[]] $arguments) {
-  $output = & git @arguments 2>&1
-  if ($LASTEXITCODE -ne 0) { throw ("git failed: {0} {1}" -f ($arguments -join ' '), ($output | Out-String)) }
+  # Windows PowerShell 5.1 promotes native stderr to an error record. Git
+  # clone/fetch progress is normal stderr, so judge success by its exit code.
+  $previousErrorAction = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = 'Continue'
+    $output = & git @arguments 2>&1
+    $gitExitCode = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $previousErrorAction
+  }
+  if ($null -eq $gitExitCode -or $gitExitCode -ne 0) { throw ("git failed: {0} {1}" -f ($arguments -join ' '), ($output | Out-String)) }
   return (($output | Out-String).Trim())
 }
 

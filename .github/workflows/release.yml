@@ -62,7 +62,10 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "24"
+          node-version: "26.13.0"
+
+      - name: Upgrade npm
+        run: npm install --global npm@12.2.1 --ignore-scripts
 
       - name: Install macOS tools
         if: runner.os == 'macOS'
@@ -194,7 +197,10 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "24"
+          node-version: "26.13.0"
+
+      - name: Upgrade npm
+        run: npm install --global npm@12.2.1 --ignore-scripts
 
       - name: Download archives
         uses: actions/download-artifact@v8

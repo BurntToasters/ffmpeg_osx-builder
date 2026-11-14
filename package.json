@@ -5,7 +5,8 @@
   "description": "Native static-dep FFmpeg builder for macOS, Linux, and Windows",
   "license": "GPL-2.0-or-later",
   "engines": {
-    "node": ">=18"
+    "node": "^24.22.1 || >=26.13.0",
+    "npm": ">=12.2.1"
   },
   "scripts": {
     "build": "node scripts/cli.js build",
