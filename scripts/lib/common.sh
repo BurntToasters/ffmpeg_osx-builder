@@ -654,10 +654,14 @@ merge_static_libs() {
 
 install_artifacts() {
   mkdir -p "${BIN_OUT}"
+  # Remove first: macOS caches code signatures per vnode, so copying over a
+  # binary that already ran leaves a stale signature (SIGKILL on launch).
   if [ "${TARGET_OS}" = "win" ]; then
+    rm -f "${BIN_OUT}/ffmpeg.exe" "${BIN_OUT}/ffprobe.exe"
     cp "${FFMPEG_PREFIX}/bin/ffmpeg.exe" "${BIN_OUT}/ffmpeg.exe"
     cp "${FFMPEG_PREFIX}/bin/ffprobe.exe" "${BIN_OUT}/ffprobe.exe"
   else
+    rm -f "${BIN_OUT}/ffmpeg" "${BIN_OUT}/ffprobe"
     cp "${FFMPEG_PREFIX}/bin/ffmpeg" "${BIN_OUT}/ffmpeg"
     cp "${FFMPEG_PREFIX}/bin/ffprobe" "${BIN_OUT}/ffprobe"
     chmod +x "${BIN_OUT}/ffmpeg" "${BIN_OUT}/ffprobe"
