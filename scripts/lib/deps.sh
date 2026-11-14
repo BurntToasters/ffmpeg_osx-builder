@@ -578,8 +578,9 @@ build_svtav1() {
   local svt_opts
   case "${SVTAV1_TAG}" in
   v1.*) svt_opts=(-DBUILD_DEC=OFF -DBUILD_APPS=OFF -DLIBTYPE=STATIC -DENABLE_SHARED=OFF -DENABLE_STATIC=ON) ;;
-  # 4.x ignores LIBTYPE/ENABLE_*, defaults to shared libs, and has no decoder.
-  *) svt_opts=(-DBUILD_APPS=OFF -DBUILD_SHARED_LIBS=OFF) ;;
+  # 4.x ignores LIBTYPE/ENABLE_*, defaults to shared libs, has no decoder,
+  # and defaults SVT_AV1_LTO on (LTO bytecode in a static lib breaks FFmpeg's link).
+  *) svt_opts=(-DBUILD_APPS=OFF -DBUILD_SHARED_LIBS=OFF -DSVT_AV1_LTO=OFF) ;;
   esac
   (
     cd "${COMPILED}/SVT-AV1"
