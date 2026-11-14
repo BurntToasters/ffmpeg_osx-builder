@@ -374,6 +374,15 @@ require_host_tools() {
   if [ "${TARGET_OS}" != "win" ] && ! command -v gperf >/dev/null 2>&1; then
     missing+=("gperf")
   fi
+  # Only the Linux VAAPI recipes (libdrm, libva) build with meson.
+  if [ "${TARGET_OS}" = "linux" ]; then
+    local meson_tool
+    for meson_tool in meson ninja; do
+      if ! command -v "${meson_tool}" >/dev/null 2>&1; then
+        missing+=("${meson_tool}")
+      fi
+    done
+  fi
   if ((${#missing[@]} > 0)); then
     die "Missing host tools: ${missing[*]}"
   fi
@@ -607,6 +616,17 @@ cmake_configure() {
     -DCMAKE_PROGRAM_PATH="$(cmake_program_path)" \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     ${CMAKE_PLATFORM_ARGS[@]+"${CMAKE_PLATFORM_ARGS[@]}"} \
+    "$@"
+}
+
+# Usage: meson_configure --default-library=<shared|static> [-Doption=value ...]
+# Run from the source root. PKG_CONFIG_LIBDIR (isolate_env) keeps probes in ${SOURCE}.
+meson_configure() {
+  meson setup build \
+    --prefix="${SOURCE}" \
+    --libdir=lib \
+    --buildtype=release \
+    -Db_staticpic=true \
     "$@"
 }
 

@@ -80,7 +80,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential autoconf automake libtool cmake \
-            nasm pkg-config python3 git curl perl gperf p7zip-full 7zip
+            nasm pkg-config python3 git curl perl gperf meson ninja-build p7zip-full 7zip
 
       - name: Setup MSYS2
         if: runner.os == 'Windows'

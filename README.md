@@ -108,7 +108,7 @@ CI caches each target's built dependency prefix. When the recipes, pinned versio
 2. **Workspace**: a 35.8 GB ramdisk at `/Volumes/tempdisk-<arch>` on a local Mac with ≥64 GiB RAM; otherwise `./work/<os>-<arch>` or `$RUNNER_TEMP`. Set `FFMPEG_FORCE_DISK=1` to skip the ramdisk.
 3. **Source cache**: tarballs and git clones live in `./src_cache`.
 4. **Locked sources**: every archive is checked against `source-checksums.sha256`; git deps check out commits from `source-git-locks.txt`.
-5. **Host tools, built libraries**: cmake/nasm/pkg-config come from the OS or MSYS2. Codecs are compiled static and linked into FFmpeg.
+5. **Host tools, built libraries**: cmake/nasm/pkg-config come from the OS or MSYS2 (Linux also needs meson and ninja for libva). Codecs are compiled static and linked into FFmpeg.
 6. **Packaging**: `7zz`/`7z` writes a flat archive with only `ffmpeg` and `ffprobe`.
 7. **Dependency reuse**: `FFMPEG_REUSE_DEPS=1` keeps `$WORK_ROOT/sw` when its `.deps-fingerprint` matches the current recipes, versions, locks, flags and toolchain, and only rebuilds FFmpeg. Any mismatch wipes the prefix and rebuilds everything. Off by default; CI turns it on. The ramdisk workspace is recreated on every build, so reuse needs `FFMPEG_FORCE_DISK=1` or `WORK_ROOT` on a local Mac with ≥64 GiB RAM.
 
@@ -124,7 +124,7 @@ python3 test-source-security.py
 
 ## Verification
 
-After a build, run the same smoke test CI runs. It checks the macOS 15.0 minimum deployment target, that the binaries only link OS-provided libraries, and encodes a short clip with every external encoder:
+After a build, run the same smoke test CI runs. It checks the macOS 15.0 minimum deployment target, that the binaries only link OS-provided libraries, that the GPU encoders for that target are present (VideoToolbox on macOS; NVENC and VAAPI on Linux; NVENC, AMF, Quick Sync and Media Foundation on Windows x64; Media Foundation on Windows arm64), and encodes a short clip with every external encoder:
 
 ```bash
 bash scripts/smoke-test.sh macos arm64     # or: macos x64, linux x64, linux arm64

@@ -34,6 +34,10 @@ if [ "${USE_HARDCODED}" = "true" ]; then
   SVTAV1_TAG="v1.4.1"
   UDFREAD_TAG="1.1.2"
   BLURAY_TAG="1.3.4"
+  # Linux VAAPI: libva matches Ubuntu 24.04's libva (newer headers call vaMapBuffer2).
+  LIBDRM_VER="2.4.134"
+  LIBVA_VER="2.20.0"
+  IMPLIB_TAG="master"
 else
   XZ_VER="5.6.2"
   ZLIB_VER="1.3.1"
@@ -64,7 +68,18 @@ else
   VPX_TAG="v1.14.1"
   VIDSTAB_TAG="v1.1.1"
   AOM_TAG="v3.9.1"
-  SVTAV1_TAG="v2.1.0"
+  SVTAV1_TAG="v4.3.0"
   UDFREAD_TAG="1.2.0"
   BLURAY_TAG="1.3.4"
+  # Linux VAAPI: libva matches Ubuntu 24.04's libva (newer headers call vaMapBuffer2).
+  LIBDRM_VER="2.4.134"
+  LIBVA_VER="2.20.0"
+  IMPLIB_TAG="master"
 fi
+
+# GPU SDKs (headers and the oneVPL dispatcher), shared by both sets.
+# nv-codec-headers stays on the oldest series FFmpeg 9 accepts: a newer NVENC
+# API raises the minimum NVIDIA driver (12.1 needs 531.61 Windows / 530.41 Linux).
+NVCODEC_TAG="n12.1.14.0"
+AMF_HEADERS_VER="1.5.3"
+LIBVPL_VER="2.17.0"
