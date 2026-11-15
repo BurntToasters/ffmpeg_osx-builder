@@ -32,6 +32,20 @@ common_ffmpeg_enables() {
   if [ "${TARGET_OS}" != "win" ]; then
     FFMPEG_COMMON_FLAGS+=(--enable-fontconfig)
   fi
+  # --disable-autodetect turns these off, so enable them explicitly.
+  if wants_nvcodec; then
+    FFMPEG_COMMON_FLAGS+=(--enable-ffnvcodec --enable-cuda --enable-nvenc --enable-nvdec --enable-cuvid)
+  fi
+  if wants_amf_qsv; then
+    FFMPEG_COMMON_FLAGS+=(--enable-amf --enable-libvpl)
+  fi
+  if wants_vaapi; then
+    FFMPEG_COMMON_FLAGS+=(--enable-vaapi)
+  fi
+  # Media Foundation loads mfplat.dll at runtime, so it adds no import.
+  if [ "${TARGET_OS}" = "win" ]; then
+    FFMPEG_COMMON_FLAGS+=(--enable-mediafoundation)
+  fi
 }
 
 build_ffmpeg() {

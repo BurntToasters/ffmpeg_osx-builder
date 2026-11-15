@@ -94,13 +94,17 @@ The original `./build_arm64.sh` and `./build_x86_64.sh` wrappers still work.
 
 ## Branching and releases
 
-Work on `development`. Manually dispatch the release workflow from `main` to run the six native GitHub Actions jobs (`macos-15` arm64 + Rosetta x64, `ubuntu-24.04`, `ubuntu-24.04-arm`, `windows-latest` MINGW64, `windows-11-arm` CLANGARM64). When all succeed, CI opens a **draft** GitHub Release tagged `v<FFmpeg version>` (currently `v9.0.2`), attaches the six 7z files, and uses [`CHANGELOG.md`](CHANGELOG.md) as the notes.
+Work on `development`. Release archives are built locally with `npm run dbuild`, which builds and smoke-tests all six targets and writes `dist/dbuild-report.json`. When every target passes, merge to `main` and create a **draft** GitHub Release tagged `v<FFmpeg version>` (currently `v9.0.2`) with the six 7z files and [`CHANGELOG.md`](CHANGELOG.md) as the notes:
 
-Release numbers follow the vendored FFmpeg tree in `ffmpeg_src/RELEASE`. Keep `package.json` `version` and the changelog heading on the same number when you rebase FFmpeg. Review the draft, then publish it by hand.
+```bash
+gh release create v9.0.2 --draft --title v9.0.2 --notes-file CHANGELOG.md dist/ffmpeg_*.7z
+```
 
-CI only runs when manually dispatched from `main`, to save Actions minutes; a manual run on any other branch skips every job. Test `development` locally before merging with `npm run dbuild` or equivalent native builds, then run `scripts/smoke-test.sh` (see [Verification](#verification)).
+Review the draft, then publish it by hand.
 
-CI caches each target's built dependency prefix. When the recipes, pinned versions, locks, flags and toolchain are unchanged, a run only compiles FFmpeg (macOS x64 drops from about two hours to FFmpeg's ~30 minutes).
+Release numbers follow the vendored FFmpeg tree in `ffmpeg_src/RELEASE`. Keep `package.json` `version` and the changelog heading on the same number when you rebase FFmpeg.
+
+GitHub Actions CI is shelved because local builds are faster and cheaper. `.github/workflows/release.yml` is kept for reference, but every job is disabled, so a manual dispatch builds nothing.
 
 ## How it works
 
@@ -108,7 +112,7 @@ CI caches each target's built dependency prefix. When the recipes, pinned versio
 2. **Workspace**: a 35.8 GB ramdisk at `/Volumes/tempdisk-<arch>` on a local Mac with ≥64 GiB RAM; otherwise `./work/<os>-<arch>` or `$RUNNER_TEMP`. Set `FFMPEG_FORCE_DISK=1` to skip the ramdisk.
 3. **Source cache**: tarballs and git clones live in `./src_cache`.
 4. **Locked sources**: every archive is checked against `source-checksums.sha256`; git deps check out commits from `source-git-locks.txt`.
-5. **Host tools, built libraries**: cmake/nasm/pkg-config come from the OS or MSYS2. Codecs are compiled static and linked into FFmpeg.
+5. **Host tools, built libraries**: cmake/nasm/pkg-config come from the OS or MSYS2 (Linux also needs meson and ninja for libva). Codecs are compiled static and linked into FFmpeg.
 6. **Packaging**: `7zz`/`7z` writes a flat archive with only `ffmpeg` and `ffprobe`.
 7. **Dependency reuse**: `FFMPEG_REUSE_DEPS=1` keeps `$WORK_ROOT/sw` when its `.deps-fingerprint` matches the current recipes, versions, locks, flags and toolchain, and only rebuilds FFmpeg. Any mismatch wipes the prefix and rebuilds everything. Off by default; CI turns it on. The ramdisk workspace is recreated on every build, so reuse needs `FFMPEG_FORCE_DISK=1` or `WORK_ROOT` on a local Mac with ≥64 GiB RAM.
 
@@ -124,7 +128,7 @@ python3 test-source-security.py
 
 ## Verification
 
-After a build, run the same smoke test CI runs. It checks the macOS 15.0 minimum deployment target, that the binaries only link OS-provided libraries, and encodes a short clip with every external encoder:
+After a build, run the same smoke test `dbuild` runs. It checks the macOS 15.0 minimum deployment target, that the binaries only link OS-provided libraries, that the GPU encoders for that target are present (VideoToolbox on macOS; NVENC and VAAPI on Linux; NVENC, AMF, Quick Sync and Media Foundation on Windows x64; Media Foundation on Windows arm64), and encodes a short clip with every external encoder:
 
 ```bash
 bash scripts/smoke-test.sh macos arm64     # or: macos x64, linux x64, linux arm64

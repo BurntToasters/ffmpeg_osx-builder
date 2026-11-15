@@ -575,10 +575,16 @@ build_zimg() {
 build_svtav1() {
   prepare_git "SVT-AV1" "${SVTAV1_TAG}" "https://gitlab.com/AOMediaCodec/SVT-AV1.git" "SVT-AV1"
   log "♻️ Compiling SVT-AV1"
+  local svt_opts
+  case "${SVTAV1_TAG}" in
+  v1.*) svt_opts=(-DBUILD_DEC=OFF -DBUILD_APPS=OFF -DLIBTYPE=STATIC -DENABLE_SHARED=OFF -DENABLE_STATIC=ON) ;;
+  # 4.x ignores LIBTYPE/ENABLE_*, defaults to shared libs, has no decoder,
+  # and defaults SVT_AV1_LTO on (LTO bytecode in a static lib breaks FFmpeg's link).
+  *) svt_opts=(-DBUILD_APPS=OFF -DBUILD_SHARED_LIBS=OFF -DSVT_AV1_LTO=OFF) ;;
+  esac
   (
     cd "${COMPILED}/SVT-AV1"
-    cmake_configure -DBUILD_DEC=OFF -DBUILD_APPS=OFF -DLIBTYPE=STATIC -DENABLE_SHARED=OFF \
-      -DENABLE_STATIC=ON .
+    cmake_configure "${svt_opts[@]}" .
     run_make
   )
 }
@@ -636,6 +642,179 @@ build_libbluray() {
   )
 }
 
+# GPU encoders are loaded from the user's driver at runtime (LoadLibrary/dlopen),
+# so the binaries gain no new link dependency. NVENC/NVDEC: every Linux target and
+# Windows x64. AMF and Quick Sync: Windows x64 only; Quick Sync is not built on
+# Linux. Windows arm64 has no NVIDIA/AMD/Intel encoders, so it uses Media Foundation
+# (enabled in ffmpeg.sh). VAAPI on Linux is wants_vaapi below.
+wants_nvcodec() {
+  [ "${TARGET_OS}" = "linux" ] || { [ "${TARGET_OS}" = "win" ] && [ "${TARGET_ARCH}" = "x64" ]; }
+}
+
+wants_amf_qsv() {
+  [ "${TARGET_OS}" = "win" ] && [ "${TARGET_ARCH}" = "x64" ]
+}
+
+build_nvcodec_headers() {
+  prepare_git "nv-codec-headers" "${NVCODEC_TAG}" \
+    "https://github.com/FFmpeg/nv-codec-headers.git" "nv-codec-headers"
+  log "♻️ Installing nv-codec-headers"
+  (
+    cd "${COMPILED}/nv-codec-headers"
+    make PREFIX="${SOURCE}" install
+  )
+}
+
+build_amf_headers() {
+  prepare_tarball "AMF-headers" "${AMF_HEADERS_VER}" \
+    "https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v${AMF_HEADERS_VER}/AMF-headers-v${AMF_HEADERS_VER}.tar.gz" \
+    "amf-headers-v${AMF_HEADERS_VER}"
+  log "♻️ Installing AMF headers"
+  # FFmpeg includes them as <AMF/core/...>.
+  mkdir -p "${SOURCE}/include"
+  rm -rf "${SOURCE}/include/AMF"
+  cp -R "${COMPILED}/amf-headers-v${AMF_HEADERS_VER}/AMF" "${SOURCE}/include/AMF"
+}
+
+build_libvpl() {
+  prepare_tarball "libvpl" "${LIBVPL_VER}" \
+    "https://github.com/intel/libvpl/archive/refs/tags/v${LIBVPL_VER}.tar.gz" \
+    "libvpl-${LIBVPL_VER}"
+  # Its wcscpy_s/wcscat_s statement macros break <windows.h> under MinGW GCC
+  # (no _MSC_VER), so limit them to old MSVC.
+  local dispatcher_defs="${COMPILED}/libvpl-${LIBVPL_VER}/libvpl/src/windows/mfx_dispatcher_defs.h"
+  [ -f "${dispatcher_defs}" ] || die "libvpl mfx_dispatcher_defs.h not found"
+  sed -i.bak 's/^#if _MSC_VER < 1400$/#if defined(_MSC_VER) \&\& _MSC_VER < 1400/' "${dispatcher_defs}"
+  rm -f "${dispatcher_defs}.bak"
+  grep -q '^#if defined(_MSC_VER) && _MSC_VER < 1400$' "${dispatcher_defs}" ||
+    die "libvpl mfx_dispatcher_defs.h no longer matches the MSVC guard patch"
+  log "♻️ Compiling libvpl"
+  (
+    cd "${COMPILED}/libvpl-${LIBVPL_VER}"
+    cmake_configure -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DINSTALL_EXAMPLES=OFF \
+      -DENABLE_WARNING_AS_ERROR=OFF .
+    run_make
+  )
+  # The dispatcher is C++, but vpl.pc never fills in the C++ runtime it needs.
+  add_pc_libs_private vpl.pc "$(cxx_runtime_libs)"
+}
+
+# VAAPI on Linux. libva is wrapped in Implib.so stubs, so the binary starts
+# without libva; libdrm is static and only needed to compile libva-drm.
+wants_vaapi() {
+  [ "${TARGET_OS}" = "linux" ]
+}
+
+build_libdrm() {
+  prepare_tarball "libdrm" "${LIBDRM_VER}" \
+    "https://dri.freedesktop.org/libdrm/libdrm-${LIBDRM_VER}.tar.xz" \
+    "libdrm-${LIBDRM_VER}"
+  log "♻️ Compiling libdrm"
+  (
+    cd "${COMPILED}/libdrm-${LIBDRM_VER}"
+    meson_configure --default-library=static \
+      -Dintel=disabled -Dradeon=disabled -Damdgpu=disabled -Dnouveau=disabled \
+      -Dvmwgfx=disabled -Domap=disabled -Dexynos=disabled -Dfreedreno=disabled \
+      -Dtegra=disabled -Dvc4=disabled -Detnaviv=disabled \
+      -Dtests=false -Dman-pages=disabled -Dcairo-tests=disabled -Dvalgrind=disabled
+    ninja -C build -j "${JOBS}" install
+  )
+}
+
+build_libva() {
+  prepare_tarball "libva" "${LIBVA_VER}" \
+    "https://github.com/intel/libva/releases/download/${LIBVA_VER}/libva-${LIBVA_VER}.tar.bz2" \
+    "libva-${LIBVA_VER}"
+  prepare_git "Implib.so" "${IMPLIB_TAG}" "https://github.com/yugr/Implib.so.git" "implib"
+  log "♻️ Compiling libva"
+  (
+    cd "${COMPILED}/libva-${LIBVA_VER}"
+    meson_configure --default-library=shared \
+      -Dwith_x11=no -Dwith_glx=no -Dwith_wayland=no -Denable_docs=false -Ddisable_drm=false
+    ninja -C build -j "${JOBS}" install
+  )
+  generate_libva_stubs
+}
+
+# Callback for Implib.so: it must dlopen the soname itself. A missing library
+# prints one hint line and exits 1 (never abort).
+write_libva_loader() {
+  local file=$1 callback=$2
+  cat > "${file}" <<EOF
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+void *${callback}(const char *lib_name) {
+  void *handle = dlopen(lib_name, RTLD_LAZY | RTLD_GLOBAL);
+  if (handle) {
+    return handle;
+  }
+  fprintf(stderr, "ffmpeg: %s not found; install your distro's libva package (libva2 / libva-drm2) and a VA driver to use VAAPI\n", lib_name);
+  exit(1);
+}
+EOF
+}
+
+# Usage: wrap_libva_soname <va|va-drm> <callback> <implib target> <dir>
+wrap_libva_soname() {
+  local lib=$1 callback=$2 target=$3 dir=$4
+  local soname="lib${lib}.so.2"
+  cp -L "${SOURCE}/lib/${soname}" "${dir}/${soname}"
+  # Keep only the libva API. libva-drm has no version script, so libdrm's
+  # exports would otherwise be wrapped as well.
+  nm -D --defined-only "${dir}/${soname}" |
+    awk '$2 ~ /^[TW]$/ { sub(/@.*/, "", $3); if ($3 ~ /^va/) print $3 }' |
+    sort -u > "${dir}/${lib}.symbols"
+  [ -s "${dir}/${lib}.symbols" ] || die "No VA-API symbols found in ${soname}"
+  "$(python_bin)" "${COMPILED}/implib/implib-gen.py" --target "${target}" \
+    --dlopen-callback "${callback}" --library-load-name "${soname}" \
+    --symbol-list "${dir}/${lib}.symbols" --outdir "${dir}" "${dir}/${soname}"
+  write_libva_loader "${dir}/${lib}-load.c" "${callback}"
+  ${CC} ${CFLAGS} -c "${dir}/${soname}.tramp.S" -o "${dir}/${lib}-tramp.o"
+  ${CC} ${CFLAGS} -c "${dir}/${soname}.init.c" -o "${dir}/${lib}-init.o"
+  ${CC} ${CFLAGS} -c "${dir}/${lib}-load.c" -o "${dir}/${lib}-load.o"
+  rm -f "${SOURCE}/lib/lib${lib}.a"
+  ${AR:-ar} rcs "${SOURCE}/lib/lib${lib}.a" \
+    "${dir}/${lib}-tramp.o" "${dir}/${lib}-init.o" "${dir}/${lib}-load.o"
+}
+
+# Replaces meson's .pc files: headers from the prefix, no libdrm, no shared libva.
+write_libva_pc() {
+  local name=$1 libs=$2
+  cat > "${SOURCE}/lib/pkgconfig/${name}.pc" <<EOF
+prefix=${SOURCE}
+exec_prefix=\${prefix}
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+
+Name: ${name}
+Description: VA-API ${name} (lazy-loaded stubs; the system library is loaded at runtime)
+Version: ${LIBVA_VER}
+Libs: -L\${libdir} ${libs} -ldl -lpthread
+Cflags: -I\${includedir}
+EOF
+}
+
+# Stubs are built from the shared libva the recipe just installed. The
+# .so files are then removed so that -lva/-lva-drm resolve to the stub archives.
+generate_libva_stubs() {
+  local target stub_dir="${COMPILED}/libva-stubs"
+  case "${TARGET_ARCH}" in
+    x64) target=x86_64-linux-gnu ;;
+    arm64) target=aarch64-linux-gnu ;;
+    *) die "No Implib.so target for ${TARGET_ARCH}" ;;
+  esac
+  rm -rf "${stub_dir}"
+  mkdir -p "${stub_dir}"
+  wrap_libva_soname va ffmpeg_vaapi_load_va "${target}" "${stub_dir}"
+  wrap_libva_soname va-drm ffmpeg_vaapi_load_va_drm "${target}" "${stub_dir}"
+  rm -f "${SOURCE}"/lib/libva*.so*
+  write_libva_pc libva "-lva"
+  write_libva_pc libva-drm "-lva-drm -lva"
+}
+
 build_all_deps() {
   build_xz
   build_zlib
@@ -668,6 +847,17 @@ build_all_deps() {
   build_kvazaar
   build_udfread
   build_libbluray
+  if wants_vaapi; then
+    build_libdrm
+    build_libva
+  fi
+  if wants_nvcodec; then
+    build_nvcodec_headers
+  fi
+  if wants_amf_qsv; then
+    build_amf_headers
+    build_libvpl
+  fi
 }
 
 platform_build_script() {

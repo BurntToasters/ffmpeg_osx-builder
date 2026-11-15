@@ -44,6 +44,8 @@ ${SUDO} apt-get install -y \
   curl \
   perl \
   gperf \
+  meson \
+  ninja-build \
   p7zip-full
 
 if ! ${SUDO} apt-get install -y 7zip; then

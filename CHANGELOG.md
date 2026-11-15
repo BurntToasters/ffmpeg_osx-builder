@@ -8,12 +8,16 @@
 - Manually dispatching the release workflow from `main` drafts a GitHub Release that attaches all six archives and uses this file as the notes. CI does not run on push or on `development`.
 - `npm run dbuild` performs the six builds locally from Apple Silicon: four concurrent macOS/Linux targets, then two concurrent Windows targets in Parallels.
 - Every CI build runs `scripts/smoke-test.sh`: it rejects non-system dylibs/.so/DLLs and encodes with each external library (x264, x265 8/10-bit, VP9, AV1 via aom and SVT-AV1, kvazaar, WebP, OpenJPEG, Theora, Opus, LAME, Vorbis, zscale, vid.stab; plus fontconfig text on Linux).
+- SVT-AV1 is now 4.3.0 (faster multi-threaded encoding, deterministic output with overlays). The smoke test also encodes 10-bit with CONV2's parameters.
 - freetype no longer links the build machine's libbz2 (it did on macOS and on Linux hosts with libbz2-dev); the smoke test now allows only the OS runtime libraries.
 - `FFMPEG_REUSE_DEPS=1` keeps the built dependency prefix when its fingerprint (recipes, versions, locks, flags, toolchain) is unchanged, so only FFmpeg is recompiled. CI caches that prefix per target.
 - Builder: Rosetta x64 runs `arch -x86_64 /bin/bash` (not arm64 Node); Windows zlib/`libz.a`, libvpx `arm64-win64-gcc` on ARM, and static MinGW/libc++ runtimes; Linux PIC + `--disable-autodetect` + fontconfig without libuuid.
 - Fixes: libaom no longer crashes with "Illegal instruction" on Apple Silicon (runtime CPU detection stays on); x265 on macOS includes its NEON/SSE assembly again; x265 on Linux arm64 no longer compiles SVE2 code that crashes on NEON-only CPUs; autotools dependencies are built at `-O2` on Linux, macOS x64 and Windows; the vendored FFmpeg tree now includes every n9.0.2 file.
 - `--use-hardcoded` builds again on all six targets with current toolchains (zlib 1.2.13 / libpng 1.6.37 on the macOS SDK, libaom 3.5.0 with NASM 3 and on Windows ARM64, x265 3.5 on arm64, OpenJPEG 2.5.0 with clang on Windows).
 - CI uses the Node 24 releases of the GitHub actions.
+- GPU encoding on Windows and Linux. NVIDIA NVENC/NVDEC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc`, `cuda` hwaccel, `*_cuvid` decoders) on Linux x64/arm64 and Windows x64; AMD AMF (`*_amf`) and Intel Quick Sync (`*_qsv`, via libvpl) on Windows x64. The encoders load the GPU driver at runtime, so the binaries still start on machines without that GPU and link no new libraries. nv-codec-headers stays on 12.1, the oldest series FFmpeg 9 accepts, so NVIDIA driver 531.61 (Windows) / 530.41 (Linux) or newer is enough. The smoke test now checks these encoders are present (CI has no GPU to encode with).
+- VAAPI on Linux (`h264_vaapi`, `hevc_vaapi`, `av1_vaapi`, `vaapi` hwaccel) through libva 2.20.0, loaded at runtime by Implib.so stubs, so the binary still starts without libva installed. Media Foundation encoders (`h264_mf`, `hevc_mf`, `av1_mf`) on Windows x64 and arm64.
+- Windows x64 MINGW64/GCC builds compile libvpl 2.17.0 again: its MSVC-only `wcscpy_s`/`wcscat_s` fallbacks no longer break `<windows.h>`.
 
 ## General Information:
 To comply with the GNU General Public License (GPL) version 3.0 (which governs the combined work due to statically linking GPL and LGPL-3.0 libraries), the full source code of all compiled components is made available or linked below.
@@ -69,6 +73,12 @@ The precompiled static binaries link the following components:
 | **libxml2** | MIT | [https://gitlab.gnome.org/GNOME/libxml2](https://gitlab.gnome.org/GNOME/libxml2) |
 | **harfbuzz** | MIT-like | [https://harfbuzz.github.io](https://harfbuzz.github.io) |
 | **whisper.cpp** | MIT | [https://github.com/ggerganov/whisper.cpp](https://github.com/ggerganov/whisper.cpp) |
+| **nv-codec-headers** (NVENC/NVDEC, Linux + Windows x64) | MIT | [https://github.com/FFmpeg/nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) |
+| **AMF headers** (AMD AMF, Windows x64) | MIT | [https://github.com/GPUOpen-LibrariesAndSDKs/AMF](https://github.com/GPUOpen-LibrariesAndSDKs/AMF) |
+| **libva** (VAAPI, Linux; loaded at runtime) | MIT | [https://github.com/intel/libva](https://github.com/intel/libva) |
+| **libdrm** (Linux; builds libva-drm only) | MIT | [https://gitlab.freedesktop.org/mesa/drm](https://gitlab.freedesktop.org/mesa/drm) |
+| **Implib.so** (Linux VAAPI lazy-load stubs) | MIT | [https://github.com/yugr/Implib.so](https://github.com/yugr/Implib.so) |
+| **libvpl** (Intel Quick Sync, Windows x64) | MIT | [https://github.com/intel/libvpl](https://github.com/intel/libvpl) |
 | **openjpeg** | BSD-2-Clause | [https://github.com/uclouvain/openjpeg](https://github.com/uclouvain/openjpeg) |
 | **kvazaar** | BSD-2-Clause | [https://github.com/ultravideo/kvazaar](https://github.com/ultravideo/kvazaar) |
 | **vmaf** | BSD-2-Clause | [https://github.com/Netflix/vmaf](https://github.com/Netflix/vmaf) |

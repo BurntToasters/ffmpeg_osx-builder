@@ -374,6 +374,15 @@ require_host_tools() {
   if [ "${TARGET_OS}" != "win" ] && ! command -v gperf >/dev/null 2>&1; then
     missing+=("gperf")
   fi
+  # Only the Linux VAAPI recipes (libdrm, libva) build with meson.
+  if [ "${TARGET_OS}" = "linux" ]; then
+    local meson_tool
+    for meson_tool in meson ninja; do
+      if ! command -v "${meson_tool}" >/dev/null 2>&1; then
+        missing+=("${meson_tool}")
+      fi
+    done
+  fi
   if ((${#missing[@]} > 0)); then
     die "Missing host tools: ${missing[*]}"
   fi
@@ -610,6 +619,17 @@ cmake_configure() {
     "$@"
 }
 
+# Usage: meson_configure --default-library=<shared|static> [-Doption=value ...]
+# Run from the source root. PKG_CONFIG_LIBDIR (isolate_env) keeps probes in ${SOURCE}.
+meson_configure() {
+  meson setup build \
+    --prefix="${SOURCE}" \
+    --libdir=lib \
+    --buildtype=release \
+    -Db_staticpic=true \
+    "$@"
+}
+
 merge_static_libs() {
   local output=$1
   shift
@@ -634,10 +654,14 @@ merge_static_libs() {
 
 install_artifacts() {
   mkdir -p "${BIN_OUT}"
+  # Remove first: macOS caches code signatures per vnode, so copying over a
+  # binary that already ran leaves a stale signature (SIGKILL on launch).
   if [ "${TARGET_OS}" = "win" ]; then
+    rm -f "${BIN_OUT}/ffmpeg.exe" "${BIN_OUT}/ffprobe.exe"
     cp "${FFMPEG_PREFIX}/bin/ffmpeg.exe" "${BIN_OUT}/ffmpeg.exe"
     cp "${FFMPEG_PREFIX}/bin/ffprobe.exe" "${BIN_OUT}/ffprobe.exe"
   else
+    rm -f "${BIN_OUT}/ffmpeg" "${BIN_OUT}/ffprobe"
     cp "${FFMPEG_PREFIX}/bin/ffmpeg" "${BIN_OUT}/ffmpeg"
     cp "${FFMPEG_PREFIX}/bin/ffprobe" "${BIN_OUT}/ffprobe"
     chmod +x "${BIN_OUT}/ffmpeg" "${BIN_OUT}/ffprobe"

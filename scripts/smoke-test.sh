@@ -101,6 +101,59 @@ echo "== version"
 run "${ffmpeg}" -hide_banner -version | head -n 3
 run "${ffprobe}" -hide_banner -version | head -n 1
 
+# CI runners have no GPU, so hardware encoders are only checked for presence.
+expect_encoders() {
+  local list name
+  list=$(run "${ffmpeg}" -hide_banner -encoders | tr -d '\r')
+  for name in "$@"; do
+    grep -q " ${name} " <<< "${list}" || fail "missing encoder ${name}"
+  done
+}
+
+expect_hwaccels() {
+  local list name
+  list=$(run "${ffmpeg}" -hide_banner -hwaccels | tr -d '\r')
+  for name in "$@"; do
+    grep -q -x "${name}" <<< "${list}" || fail "missing hwaccel ${name}"
+  done
+}
+
+echo "== hardware encoders"
+case "${os}-${arch}" in
+  macos-*)
+    expect_encoders h264_videotoolbox hevc_videotoolbox
+    expect_hwaccels videotoolbox
+    ;;
+  linux-*)
+    expect_encoders h264_nvenc hevc_nvenc av1_nvenc h264_vaapi hevc_vaapi av1_vaapi
+    expect_hwaccels cuda vaapi
+    ;;
+  win-x64)
+    expect_encoders h264_nvenc hevc_nvenc av1_nvenc h264_amf hevc_amf av1_amf \
+      h264_qsv hevc_qsv av1_qsv h264_mf hevc_mf av1_mf
+    expect_hwaccels cuda qsv d3d11va
+    ;;
+  win-arm64)
+    expect_encoders h264_mf hevc_mf av1_mf
+    expect_hwaccels d3d11va
+    ;;
+esac
+
+# libva is not a link dependency. With no libva, the Implib.so stub prints its
+# hint and exits 1; with libva, FFmpeg reports "Device creation failed". Any
+# other failure (abort, segfault) prints neither and fails the check.
+if [ "${os}" = "linux" ]; then
+  echo "== vaapi without a usable libva"
+  va_status=0
+  va_err=$(run "${ffmpeg}" -hide_banner -v error -init_hw_device vaapi=va:/dev/null \
+    -f lavfi -i nullsrc=s=64x64:d=0.04 -f null - 2>&1 >/dev/null) || va_status=$?
+  echo "${va_err}"
+  [ "${va_status}" -ne 0 ] || fail "vaapi device init unexpectedly succeeded on /dev/null"
+  if ! grep -q -e "not found; install your distro's libva" -e "Device creation failed" <<< "${va_err}"; then
+    fail "vaapi device init exited with status ${va_status} without a clean libva error"
+  fi
+fi
+
 tmp=$(mktemp -d)
 trap 'cd /; rm -rf "${tmp}"' EXIT
 # Relative output names only: MSYS2 does not convert /tmp paths embedded in
@@ -121,6 +174,7 @@ encode "libx265 10-bit" "${src[@]}" -c:v libx265 -preset ultrafast -pix_fmt yuv4
 encode libvpx-vp9 "${src[@]}" -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -f null -
 encode libaom-av1 "${src[@]}" -frames:v 5 -c:v libaom-av1 -cpu-used 8 -f null -
 encode libsvtav1 "${src[@]}" -c:v libsvtav1 -preset 12 -f null -
+encode "libsvtav1 10-bit (CONV2 params)" "${src[@]}" -c:v libsvtav1 -preset 8 -crf 35 -pix_fmt yuv420p10le -svtav1-params tune=0:enable-overlays=1:enable-qm=1:qm-min=0:keyint=10s -f null -
 encode libkvazaar "${src[@]}" -frames:v 5 -c:v libkvazaar -f null -
 encode libwebp "${src[@]}" -frames:v 1 -c:v libwebp -f null -
 encode libopenjpeg "${src[@]}" -frames:v 1 -c:v libopenjpeg -f null -
