@@ -680,6 +680,14 @@ build_libvpl() {
   prepare_tarball "libvpl" "${LIBVPL_VER}" \
     "https://github.com/intel/libvpl/archive/refs/tags/v${LIBVPL_VER}.tar.gz" \
     "libvpl-${LIBVPL_VER}"
+  # Its wcscpy_s/wcscat_s statement macros break <windows.h> under MinGW GCC
+  # (no _MSC_VER), so limit them to old MSVC.
+  local dispatcher_defs="${COMPILED}/libvpl-${LIBVPL_VER}/libvpl/src/windows/mfx_dispatcher_defs.h"
+  [ -f "${dispatcher_defs}" ] || die "libvpl mfx_dispatcher_defs.h not found"
+  sed -i.bak 's/^#if _MSC_VER < 1400$/#if defined(_MSC_VER) \&\& _MSC_VER < 1400/' "${dispatcher_defs}"
+  rm -f "${dispatcher_defs}.bak"
+  grep -q '^#if defined(_MSC_VER) && _MSC_VER < 1400$' "${dispatcher_defs}" ||
+    die "libvpl mfx_dispatcher_defs.h no longer matches the MSVC guard patch"
   log "♻️ Compiling libvpl"
   (
     cd "${COMPILED}/libvpl-${LIBVPL_VER}"

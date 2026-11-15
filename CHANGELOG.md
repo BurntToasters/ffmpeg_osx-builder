@@ -17,6 +17,7 @@
 - CI uses the Node 24 releases of the GitHub actions.
 - GPU encoding on Windows and Linux. NVIDIA NVENC/NVDEC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc`, `cuda` hwaccel, `*_cuvid` decoders) on Linux x64/arm64 and Windows x64; AMD AMF (`*_amf`) and Intel Quick Sync (`*_qsv`, via libvpl) on Windows x64. The encoders load the GPU driver at runtime, so the binaries still start on machines without that GPU and link no new libraries. nv-codec-headers stays on 12.1, the oldest series FFmpeg 9 accepts, so NVIDIA driver 531.61 (Windows) / 530.41 (Linux) or newer is enough. The smoke test now checks these encoders are present (CI has no GPU to encode with).
 - VAAPI on Linux (`h264_vaapi`, `hevc_vaapi`, `av1_vaapi`, `vaapi` hwaccel) through libva 2.20.0, loaded at runtime by Implib.so stubs, so the binary still starts without libva installed. Media Foundation encoders (`h264_mf`, `hevc_mf`, `av1_mf`) on Windows x64 and arm64.
+- Windows x64 MINGW64/GCC builds compile libvpl 2.17.0 again: its MSVC-only `wcscpy_s`/`wcscat_s` fallbacks no longer break `<windows.h>`.
 
 ## General Information:
 To comply with the GNU General Public License (GPL) version 3.0 (which governs the combined work due to statically linking GPL and LGPL-3.0 libraries), the full source code of all compiled components is made available or linked below.
