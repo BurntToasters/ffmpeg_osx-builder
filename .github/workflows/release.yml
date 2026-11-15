@@ -12,10 +12,10 @@ concurrency:
 
 jobs:
   build:
-    # Only a manual dispatch from main builds. A dispatch on any other
-    # branch skips every job, so it costs no Actions minutes; verify
-    # development on local VMs instead (see AGENTS.md).
-    if: github.ref == 'refs/heads/main'
+    # Shelved: releases are built locally with `npm run dbuild` (see
+    # AGENTS.md). Every job is skipped, even on a manual dispatch. Kept for
+    # reference; restore `github.ref == 'refs/heads/main'` to re-enable.
+    if: false
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 360
@@ -185,7 +185,7 @@ jobs:
           retention-days: 14
 
   release:
-    if: github.ref == 'refs/heads/main'
+    if: false
     needs: build
     runs-on: ubuntu-latest
     permissions:
