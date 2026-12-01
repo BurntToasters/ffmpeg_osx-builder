@@ -155,3 +155,7 @@ ldd bin/linux/x64/ffmpeg
 ```text
 dumpbin /dependents bin\win\x64\ffmpeg.exe
 ```
+
+## License
+
+The build scripts in this repository are licensed under GPL-2.0-or-later; see [`LICENSE`](LICENSE). `ffmpeg_src/` is the unmodified FFmpeg source tree and keeps its own license files. The binaries this builder produces are GPL-2.0-or-later programs; [`CHANGELOG.md`](CHANGELOG.md) lists the linked components and [`SOURCE_RELEASE_NOTES_9.0.2.md`](SOURCE_RELEASE_NOTES_9.0.2.md) lists their exact sources and patches.

@@ -3,6 +3,10 @@
 
 This release preserves the exact, unmodified FFmpeg source corresponding to the FFmpeg 9.0.2 static-dependency binaries distributed by BurntToasters.
 
+## Build recipe identity
+
+The build scripts, configure flags, dependency pins and patches are in [BurntToasters/ffmpeg_osx-builder](https://github.com/BurntToasters/ffmpeg_osx-builder). The macOS and Linux binaries were built at commit `33b2b6044689977a97a4ba9749adb25ee390ae6a`. The Windows binaries were built at commit `9cccb91a09a63e8068e442cfff7ca28455d19fdd`, which differs only by the libvpl patch described below. The Windows C and C++ runtimes (MinGW-w64, winpthreads, libstdc++ and libgcc on x86_64, libc++ and libunwind on arm64) came from the MSYS2 toolchain packages on the build machine.
+
 ## Exact FFmpeg source identity
 
 - Protected source branch: [`ffmpeg-static-9.0.2`](https://github.com/BurntToasters/ffmpeg-static-builds/tree/ffmpeg-static-9.0.2)
@@ -15,7 +19,7 @@ The protected BurntToasters source branch and upstream FFmpeg `n9.0.2` have the 
 
 ## License and distributed programs
 
-FFmpeg was configured with `--enable-gpl` and without `--enable-nonfree`. The resulting `ffmpeg` and `ffprobe` programs are distributed under **GPL-2.0-or-later**. The source tree includes the applicable GPL and LGPL license texts, and every incorporated third-party component retains its own copyright and license notices.
+FFmpeg was configured with `--enable-gpl`, without `--enable-nonfree` and without `--enable-version3`. The resulting `ffmpeg` and `ffprobe` programs are distributed under **GPL-2.0-or-later**. The source tree includes the applicable GPL and LGPL license texts, and every incorporated third-party component retains its own copyright and license notices.
 
 The corresponding binaries were built for:
 
@@ -64,10 +68,10 @@ Platform-specific configuration was:
 |---|---|
 | macOS arm64 | `--arch=arm64 --target-os=darwin --enable-videotoolbox --enable-neon --enable-fontconfig` |
 | macOS x86_64 | `--arch=x86_64 --target-os=darwin --enable-videotoolbox --enable-fontconfig` |
-| Linux arm64 | `--arch=aarch64 --target-os=linux --enable-pic --enable-neon --enable-fontconfig` |
-| Linux x86_64 | `--arch=x86_64 --target-os=linux --enable-pic --enable-fontconfig` |
-| Windows arm64 | `--arch=aarch64 --target-os=mingw32 --enable-d3d11va` |
-| Windows x86_64 | `--arch=x86_64 --target-os=mingw32 --enable-d3d11va` |
+| Linux arm64 | `--arch=aarch64 --target-os=linux --enable-pic --enable-neon --enable-fontconfig --enable-ffnvcodec --enable-cuda --enable-nvenc --enable-nvdec --enable-cuvid --enable-vaapi` |
+| Linux x86_64 | `--arch=x86_64 --target-os=linux --enable-pic --enable-fontconfig --enable-ffnvcodec --enable-cuda --enable-nvenc --enable-nvdec --enable-cuvid --enable-vaapi` |
+| Windows arm64 | `--arch=aarch64 --target-os=mingw32 --enable-d3d11va --enable-mediafoundation` |
+| Windows x86_64 | `--arch=x86_64 --target-os=mingw32 --enable-d3d11va --enable-mediafoundation --enable-ffnvcodec --enable-cuda --enable-nvenc --enable-nvdec --enable-cuvid --enable-amf --enable-libvpl` |
 
 All non-system libraries were installed into an isolated prefix. `PKG_CONFIG_LIBDIR` was limited to that prefix, and FFmpeg received only that prefix through `--extra-cflags` and `--extra-ldflags`.
 
@@ -82,7 +86,7 @@ The release binaries used the exact default sources below.
 | x265 | `3.6` at [`aa7f602f7592eddb9d87749be7466da005b556ee`](https://bitbucket.org/multicoreware/x265_git/commits/aa7f602f7592eddb9d87749be7466da005b556ee) | All |
 | libvpx | `v1.14.1` at [`12f3a2ac603e8f10742105519e0cd03c3b8f71dd`](https://chromium.googlesource.com/webm/libvpx/+/12f3a2ac603e8f10742105519e0cd03c3b8f71dd) | All |
 | libaom | `v3.9.1` at [`8ad484f8a18ed1853c094e7d3a4e023b2a92df28`](https://aomedia.googlesource.com/aom/+/8ad484f8a18ed1853c094e7d3a4e023b2a92df28) | All |
-| SVT-AV1 | `v2.1.0` at [`bbcff785881b320f7e1b1f77a2f5ed025f8bfd75`](https://gitlab.com/AOMediaCodec/SVT-AV1/-/commit/bbcff785881b320f7e1b1f77a2f5ed025f8bfd75) | All |
+| SVT-AV1 | `v4.3.0` at [`e3d63405f9ba8219913a7276c2c47d10e5d022fe`](https://gitlab.com/AOMediaCodec/SVT-AV1/-/commit/e3d63405f9ba8219913a7276c2c47d10e5d022fe) | All |
 | vid.stab | `v1.1.1` at [`90c76aca2cb06c3ff6f7476a7cd6851b39436656`](https://github.com/georgmartius/vid.stab/commit/90c76aca2cb06c3ff6f7476a7cd6851b39436656) | All |
 | libudfread | `1.2.0` at [`c3cd5cbb097924557ea4d9da1ff76a74620c51a8`](https://code.videolan.org/videolan/libudfread/-/commit/c3cd5cbb097924557ea4d9da1ff76a74620c51a8) | All |
 | libbluray | `1.3.4` at [`bb5bc108ec695889855f06df338958004ff289ef`](https://code.videolan.org/videolan/libbluray/-/commit/bb5bc108ec695889855f06df338958004ff289ef) | All |
@@ -104,6 +108,11 @@ The release binaries used the exact default sources below.
 | libwebp | [`1.4.0`](https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.4.0.tar.gz) | All |
 | zimg | [`3.0.5`](https://github.com/sekrit-twc/zimg/archive/refs/tags/release-3.0.5.tar.gz) | All |
 | Kvazaar | [`2.3.1`](https://github.com/ultravideo/kvazaar/archive/refs/tags/v2.3.1.tar.gz) | All |
+| nv-codec-headers | `n12.1.14.0` at [`1889e62e2d35ff7aa9baca2bceb14f053785e6f1`](https://github.com/FFmpeg/nv-codec-headers/commit/1889e62e2d35ff7aa9baca2bceb14f053785e6f1) | Linux and Windows x86_64; headers only |
+| AMF headers | [`1.5.3`](https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v1.5.3/AMF-headers-v1.5.3.tar.gz) | Windows x86_64; headers only |
+| libvpl | [`2.17.0`](https://github.com/intel/libvpl/archive/refs/tags/v2.17.0.tar.gz) | Windows x86_64 |
+| libva | [`2.20.0`](https://github.com/intel/libva/releases/download/2.20.0/libva-2.20.0.tar.bz2) | Linux; headers only, the library is loaded from the system at run time |
+| Implib.so | `master` at [`a3e167cf978a5b8a38ec0f710d8c4331e8dcdd9a`](https://github.com/yugr/Implib.so/commit/a3e167cf978a5b8a38ec0f710d8c4331e8dcdd9a) | Linux; generated lazy-load stubs for libva |
 
 ### Archive SHA-256 checksums
 
@@ -130,12 +139,13 @@ c5a1699d0bd50bc6bdba485b3438a5681a43d7b2c4fd6311a144740bfa59c9cc  v2.3.1.tar.gz
 
 ## Dependency build compatibility
 
-There is no BurntToasters FFmpeg patch set. The build recipe does, however, make deterministic compatibility edits inside four temporary dependency work trees before compiling them. These edits do not alter the FFmpeg source:
+There is no BurntToasters FFmpeg patch set. The build recipe does, however, make deterministic compatibility edits inside five temporary dependency work trees before compiling them. These edits do not alter the FFmpeg source:
 
 - x265: CMake policy compatibility; AppleClang detection; NEON-only arm64 baseline instead of host-derived SVE/SVE2; a missing `<cstdint>` include; and corrected arm64 handling in the HDR10+ subproject.
 - libaom: detection of the NASM 3 `-Ox` help option while retaining runtime CPU detection.
 - Snappy: removed upstream `-Werror` so warnings from newer compilers do not abort compilation.
 - zimg: added the missing standard `<exception>` include required by newer compilers.
+- libvpl (Windows x86_64 only): limited its `wcscpy_s`/`wcscat_s` fallback macros to old MSVC, so that they do not break `<windows.h>` under MinGW GCC.
 
 The following are build settings or generated static-link metadata, not source patches:
 
@@ -147,7 +157,7 @@ The exact machine-readable dependency transformations, or the resulting modified
 
 ## Components built but not incorporated
 
-XZ 5.6.2 and libxml2 2.12.7 were built in the isolated prefix but disabled in FFmpeg. Enca 1.19 was built on macOS and Linux but was not linked. Gettext was not built. CMake, NASM, pkg-config, Python, gperf, and 7-Zip were host tools and were not linked into the distributed programs.
+XZ 5.6.2 and libxml2 2.12.7 were built in the isolated prefix but disabled in FFmpeg. libdrm 2.4.134 was built on Linux only to compile libva-drm and is not linked. Enca 1.19 was built on macOS and Linux but was not linked. Gettext was not built. CMake, NASM, pkg-config, Python, gperf, and 7-Zip were host tools and were not linked into the distributed programs.
 
 ## Corresponding-source availability
 
