@@ -5,9 +5,9 @@
 - Cross-platform native builder for static-dep `ffmpeg` and `ffprobe` on macOS, Linux, and Windows (x64 and arm64).
 - npm CLI: `build`, `build:<os>`, `build:<os>:<arch>`, `pack`, and `reset`.
 - `ffplay` is no longer built. Release archives are flat 7z files matching `ffmpeg_<os>_<arch>.7z`.
-- Manually dispatching the release workflow from `main` drafts a GitHub Release that attaches all six archives and uses this file as the notes. CI does not run on push or on `development`.
+- Release builds run locally. After all six smoke tests pass, maintainers can draft the release with these notes and the six verified archives. The GitHub Actions workflow is shelved.
 - `npm run dbuild` performs the six builds locally from Apple Silicon: four concurrent macOS/Linux targets, then two concurrent Windows targets in Parallels.
-- Every CI build runs `scripts/smoke-test.sh`: it rejects non-system dylibs/.so/DLLs and encodes with each external library (x264, x265 8/10-bit, VP9, AV1 via aom and SVT-AV1, kvazaar, WebP, OpenJPEG, Theora, Opus, LAME, Vorbis, zscale, vid.stab; plus fontconfig text on Linux).
+- Every full local release build runs `scripts/smoke-test.sh`: it rejects non-system dylibs/.so/DLLs and encodes with each external library (x264, x265 8/10-bit, VP9, AV1 via aom and SVT-AV1, kvazaar, WebP, OpenJPEG, Theora, Opus, LAME, Vorbis, zscale, vid.stab; plus fontconfig text on Linux).
 - SVT-AV1 is now 4.3.0 (faster multi-threaded encoding, deterministic output with overlays). The smoke test also encodes 10-bit with CONV2's parameters.
 - freetype no longer links the build machine's libbz2 (it did on macOS and on Linux hosts with libbz2-dev); the smoke test now allows only the OS runtime libraries.
 - `FFMPEG_REUSE_DEPS=1` keeps the built dependency prefix when its fingerprint (recipes, versions, locks, flags, toolchain) is unchanged, so only FFmpeg is recompiled. CI caches that prefix per target.
@@ -25,7 +25,7 @@ The `ffmpeg` and `ffprobe` programs in the release archives are built with `--en
 
 ## Linked components
 
-Versions are the default pins in `scripts/lib/versions.sh`.
+This table records the pins used for the original 9.0.2 release. Current builds use the versions in `scripts/lib/versions.sh` and the backports in `scripts/lib/patches/`.
 
 | Component | Version | License | Targets |
 | :--- | :--- | :--- | :--- |

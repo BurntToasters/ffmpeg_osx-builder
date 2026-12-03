@@ -10,6 +10,7 @@
   },
   "scripts": {
     "build": "node scripts/cli.js build",
+    "build:libmpv": "node libmpv/build.js",
     "build:mac": "node scripts/cli.js build --os macos",
     "build:mac:arm64": "node scripts/cli.js build --os macos --arch arm64",
     "build:mac:x64": "node scripts/cli.js build --os macos --arch x64",

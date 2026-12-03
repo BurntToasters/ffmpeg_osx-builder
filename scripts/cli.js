@@ -5,14 +5,16 @@ const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const product = require("./lib/product");
+const { binaryNames, packageInputs, NOTICE_NAME, withArtifactStage, verifySmoke } = require("./lib/publication");
+const { acquireTarget } = require("./lib/target-lock");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const VALID_OS = new Set(["macos", "win", "linux"]);
 const VALID_ARCH = new Set(["arm64", "x64"]);
 
 function fail(message) {
-  console.error(`❌ ${message}`);
-  process.exit(1);
+  throw new Error(message);
 }
 
 function hostOs() {
@@ -45,23 +47,9 @@ function hostArch() {
   return arch;
 }
 
-function archiveOsName(targetOs) {
-  return targetOs === "macos" ? "macOS" : targetOs;
-}
-
-function archiveName(targetOs, arch) {
-  return `ffmpeg_${archiveOsName(targetOs)}_${arch}.7z`;
-}
-
 function binDir(targetOs, arch) {
+  if (product.libmpv) return path.join(REPO_ROOT, "bin", "libmpv", targetOs, arch);
   return path.join(REPO_ROOT, "bin", targetOs, arch);
-}
-
-function binaryNames(targetOs) {
-  if (targetOs === "win") {
-    return ["ffmpeg.exe", "ffprobe.exe"];
-  }
-  return ["ffmpeg", "ffprobe"];
 }
 
 function parseArgs(argv) {
@@ -81,9 +69,11 @@ function parseArgs(argv) {
   while (rest.length > 0) {
     const arg = rest.shift();
     if (arg === "--os") {
-      parsed.os = rest.shift() || "";
+      parsed.os = rest.shift();
+      if (!parsed.os || parsed.os.startsWith("-")) fail("--os requires a value.");
     } else if (arg === "--arch") {
-      parsed.arch = rest.shift() || "";
+      parsed.arch = rest.shift();
+      if (!parsed.arch || parsed.arch.startsWith("-")) fail("--arch requires a value.");
     } else if (arg === "--use-hardcoded") {
       parsed.useHardcoded = true;
     } else if (arg === "--help" || arg === "-h") {
@@ -124,7 +114,7 @@ Commands:
   build   Compile ffmpeg and ffprobe for one OS/arch, then pack a 7z
   pack    Create dist/ffmpeg_<os>_<arch>.7z from already-built binaries
   setup   Install local host tools (mac / Debian / Windows)
-  reset   Remove src_cache, bin, work, dist, and eject a macOS ramdisk
+  reset   Remove repository src_cache, bin, work, and dist directories
 
 When --os or --arch is omitted, the current machine is used.
 `);
@@ -254,7 +244,9 @@ function run(command, args, options = {}) {
     fail(result.error.message);
   }
   if (result.status !== 0) {
-    process.exit(result.status ?? 1);
+    const error = new Error(`${command} exited with ${result.status ?? result.signal}.`);
+    error.exitCode = result.status ?? 1;
+    throw error;
   }
 }
 
@@ -263,9 +255,7 @@ function buildScriptPath(targetOs) {
 }
 
 function resolveWorkRoot(targetOs) {
-  const configured = process.env.WORK_ROOT || (process.env.RUNNER_TEMP
-    ? path.join(process.env.RUNNER_TEMP, "ffmpeg-build")
-    : "");
+  const configured = process.env.WORK_ROOT;
   if (!configured) {
     return "";
   }
@@ -288,11 +278,12 @@ function msysLaunchEnv(baseEnv, msystem) {
   return env;
 }
 
-function runBuild(targetOs, arch, useHardcoded, mode) {
+function runBuild(targetOs, arch, useHardcoded, mode, staging) {
   const workRoot = resolveWorkRoot(targetOs);
   const env = {
     ...process.env,
     FFMPEG_REPO_DIR: REPO_ROOT,
+    FFMPEG_ARTIFACT_DIR: targetOs === "win" ? toMsysPath(staging) : staging,
     FFMPEG_BUILD_OS: targetOs,
     FFMPEG_BUILD_ARCH: arch,
     FFMPEG_USE_HARDCODED: useHardcoded ? "1" : "0",
@@ -308,20 +299,9 @@ function runBuild(targetOs, arch, useHardcoded, mode) {
     const bash = findMsysBash();
     const msystem = arch === "arm64" ? "CLANGARM64" : "MINGW64";
     const repoMsys = toMsysPath(REPO_ROOT);
-    const scriptMsys = toMsysPath(script);
-    const command = [
-      "set -euo pipefail",
-      `cd '${repoMsys}'`,
-      `export FFMPEG_REPO_DIR='${repoMsys}'`,
-      `export FFMPEG_BUILD_OS='${targetOs}'`,
-      `export FFMPEG_BUILD_ARCH='${arch}'`,
-      `export FFMPEG_USE_HARDCODED='${useHardcoded ? "1" : "0"}'`,
-      workRoot ? `export WORK_ROOT='${workRoot}'` : "true",
-      `exec bash '${scriptMsys}'${useHardcoded ? " --use-hardcoded" : ""}`,
-    ].join(" && ");
-
-    run(bash, ["--login", "-c", command], {
-      env: msysLaunchEnv(env, msystem),
+    run(bash, ["--login", "-c", 'cd -- "$1" && shift && exec bash "$@"',
+      "ffmpeg-build", repoMsys, toMsysPath(script), ...extraArgs], {
+      env: msysLaunchEnv({ ...env, FFMPEG_REPO_DIR: repoMsys }, msystem),
     });
     return;
   }
@@ -351,21 +331,28 @@ function findBash(targetArch) {
   return "bash";
 }
 
-function packOne(targetOs, arch) {
-  const directory = binDir(targetOs, arch);
-  const names = binaryNames(targetOs);
+function packOne(targetOs, arch, directory, publish) {
+  const names = packageInputs(targetOs);
   for (const name of names) {
-    if (!fileExists(path.join(directory, name))) {
-      fail(`Missing ${name} in ${directory}`);
+    const entry = fs.lstatSync(path.join(directory, name), { throwIfNoEntry: false });
+    if (!entry?.isFile() || entry.size === 0) {
+      if (name === NOTICE_NAME) fail(`Rebuild ${product.name} for ${targetOs}/${arch} to generate its ${NOTICE_NAME}.`);
+      fail(`Missing, empty, or non-regular packaging input: ${path.join(directory, name)}`);
     }
   }
 
+  const verifier = path.join(REPO_ROOT, "scripts", "verify-build-receipt.py");
+  if (process.platform === "win32") {
+    const msystem = hostArch() === "arm64" ? "CLANGARM64" : "MINGW64";
+    run(findMsysBash(), ["--login", "-c", 'exec python3 "$@"', "verify-notices",
+      toMsysPath(verifier), toMsysPath(directory), product.name, targetOs, arch],
+      { env: msysLaunchEnv(process.env, msystem) });
+  } else {
+    run("python3", [verifier, directory, product.name, targetOs, arch]);
+  }
   const distDir = path.join(REPO_ROOT, "dist");
   fs.mkdirSync(distDir, { recursive: true });
-  const archive = path.join(distDir, archiveName(targetOs, arch));
-  if (fileExists(archive)) {
-    fs.rmSync(archive);
-  }
+  const archive = path.join(distDir, product.archiveName(targetOs, arch));
 
   const sevenZip = findSevenZip();
   const env = { ...process.env };
@@ -375,8 +362,56 @@ function packOne(targetOs, arch) {
     const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") || "PATH";
     env[pathKey] = `${path.join(p7zip[1], "usr", "bin")}${path.delimiter}${env[pathKey] || ""}`;
   }
-  run(sevenZip, ["a", "-t7z", "-mx=9", archive, ...names], { cwd: directory, env });
+  const stage = fs.mkdtempSync(path.join(distDir, ".pack-"));
+  const candidate = path.join(stage, path.basename(archive));
+  try {
+    const noticeDir = path.join(stage, "notices");
+    fs.mkdirSync(noticeDir);
+    const notices = ["DISTRIBUTION.md", product.libmpv ? "ffmpeg_src/COPYING.LGPLv2.1" : "ffmpeg_src/COPYING.GPLv2"];
+    if (product.libmpv) notices.push("libmpv/Copyright");
+    for (const source of notices) {
+      fs.copyFileSync(path.join(REPO_ROOT, source), path.join(noticeDir, path.basename(source)));
+    }
+    const operations = [
+      [directory, ["a", "-t7z", "-mx=9", candidate, ...names]],
+      [noticeDir, ["a", "-t7z", "-mx=9", candidate, ...notices.map((file) => path.basename(file))]],
+      [stage, ["t", candidate]],
+    ];
+    for (const [cwd, args] of operations) {
+      const result = spawnSync(sevenZip, args, { cwd, env, stdio: "inherit" });
+      if (result.error || result.status !== 0) {
+        throw result.error || new Error(`7-Zip failed during ${args[0]} (status ${result.status ?? result.signal}).`);
+      }
+    }
+    if (publish) publish(candidate, archive);
+    else fs.renameSync(candidate, archive);
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
   console.log(`📦 Wrote ${path.relative(REPO_ROOT, archive)}`);
+}
+
+function buildAndPublish(target, mode, useHardcoded, directory) {
+  withArtifactStage(target.os, directory, (stage, publish) => {
+    runBuild(target.os, target.arch, useHardcoded, mode, stage);
+    packOne(target.os, target.arch, stage, (candidate, archive) => {
+      if (target.os === "macos" && process.env.FFMPEG_SMOKE_RECEIPT) {
+        verifySmoke(candidate, () => run("/bin/bash", [product.smokeScript, target.os, target.arch], {
+          env: { ...process.env, FFMPEG_SMOKE_ARCHIVE: candidate, FFMPEG_SMOKE_BIN: stage },
+        }));
+      }
+      publish(candidate, archive);
+    });
+  });
+}
+
+function packExisting(target) {
+  const lock = acquireTarget(REPO_ROOT, target.os, target.arch);
+  try {
+    packOne(target.os, target.arch, lock.dir);
+  } finally {
+    lock.release();
+  }
 }
 
 function discoveredTargets() {
@@ -424,10 +459,13 @@ function runSetup(parsed) {
   const script = path.join(REPO_ROOT, "scripts", "setup", `${flavor}.sh`);
   if (flavor === "win") {
     const bash = findMsysBash();
-    const msystem = hostArch() === "arm64" ? "CLANGARM64" : "MINGW64";
+    const arch = parsed.arch || hostArch();
+    if (!VALID_ARCH.has(arch)) fail(`Unsupported Windows setup architecture: ${arch}`);
+    assertHostCanBuild("win", arch);
+    const msystem = arch === "arm64" ? "CLANGARM64" : "MINGW64";
     const scriptMsys = toMsysPath(script);
     const repoMsys = toMsysPath(REPO_ROOT);
-    run(bash, ["--login", "-c", `cd '${repoMsys}' && exec bash '${scriptMsys}'`], {
+    run(bash, ["--login", "-c", 'cd -- "$1" && exec bash "$2"', "ffmpeg-setup", repoMsys, scriptMsys], {
       env: msysLaunchEnv(process.env, msystem),
     });
     const choco = spawnSync("choco", ["install", "7zip", "-y"], { stdio: "inherit" });
@@ -446,17 +484,6 @@ function resetRepo() {
     if (fileExists(full)) {
       console.log(`🗑️ Removing ${directory}/...`);
       fs.rmSync(full, { recursive: true, force: true });
-    }
-  }
-
-  if (process.platform === "darwin") {
-    for (const volume of ["tempdisk", "tempdisk-arm64", "tempdisk-x64"]) {
-      const mount = `/Volumes/${volume}`;
-      const mounted = spawnSync("sh", ["-c", `df | grep -q ${mount}`], { stdio: "ignore" });
-      if (mounted.status === 0) {
-        console.log(`⏏ Ejecting ${mount}...`);
-        spawnSync("diskutil", ["eject", mount], { stdio: "inherit" });
-      }
     }
   }
 
@@ -483,7 +510,7 @@ function main() {
   if (parsed.command === "pack") {
     if (parsed.os || parsed.arch) {
       const target = resolveTarget(parsed);
-      packOne(target.os, target.arch);
+      packExisting(target);
       return;
     }
     const targets = discoveredTargets();
@@ -491,7 +518,7 @@ function main() {
       fail("No built binaries found under bin/<os>/<arch>.");
     }
     for (const target of targets) {
-      packOne(target.os, target.arch);
+      packExisting(target);
     }
     return;
   }
@@ -508,8 +535,17 @@ function main() {
   }
   assertReleaseVersion();
 
-  runBuild(target.os, target.arch, parsed.useHardcoded, mode);
-  packOne(target.os, target.arch);
+  const lock = acquireTarget(REPO_ROOT, target.os, target.arch);
+  try {
+    buildAndPublish(target, mode, parsed.useHardcoded, lock.dir);
+  } finally {
+    lock.release();
+  }
 }
 
-main();
+try {
+  main();
+} catch (error) {
+  console.error(`❌ ${error.message}`);
+  process.exitCode = error.exitCode || 1;
+}

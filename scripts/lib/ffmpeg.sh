@@ -53,8 +53,14 @@ build_ffmpeg() {
 
   log "♻️ Compiling FFmpeg"
   rm -rf "${COMPILED}/ffmpeg"
-  cp -R "${REPO_DIR}/ffmpeg_src" "${COMPILED}/ffmpeg"
+  mkdir -p "${COMPILED}/ffmpeg"
+  tar --exclude=.git --exclude=.DS_Store --exclude='._*' -C "${REPO_DIR}/ffmpeg_src" -cf - . |
+    tar -C "${COMPILED}/ffmpeg" -xf -
+  "$(python_bin)" "${REPO_DIR}/scripts/source-provenance.py" core "${COMPILED}" "${COMPILED}/ffmpeg"
 
+  local release
+  release=$(cat "${COMPILED}/ffmpeg/RELEASE")
+  record_source_notices ffmpeg "vendored ffmpeg_src, release marker ${release}" "${COMPILED}/ffmpeg"
   common_ffmpeg_enables
 
   local extra_cflags="-I${SOURCE}/include"

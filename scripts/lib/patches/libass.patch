@@ -1,0 +1,113 @@
+Builder backport: bounds-check drawing extents for CVE-2026-95127.
+Upstream: https://github.com/libass/libass/commit/4af3320969f1a4a63ee37b72002f39278151f8fa
+Upstream: https://github.com/libass/libass/commit/89cc0f4e450d64f74281a17d7f11ed05229665e8
+Upstream: https://github.com/libass/libass/commit/d4fa710425240cc1c1fcee1815041263bf83c745
+Upstream: https://github.com/libass/libass/commit/1f0f8e344b30b27123bf9801d337448f68e18449
+Upstream: https://github.com/libass/libass/commit/fe25f50686b1a6babef2f9b703abead0e97e0fec
+Upstream: https://github.com/libass/libass/commit/be773a5a24dcc678fe6c5c89abb8f0468da5cf22
+Upstream: https://github.com/libass/libass/commit/587bec52029c73d8f9a5fd8ce1663939d7991639
+Upstream: https://github.com/libass/libass/commit/841c52561c39df6767e3948efa8e5307efb11f1f
+
+--- a/libass/ass.c
++++ b/libass/ass.c
+@@ -1436 +1436 @@
+-    char *outbuf;
++    char *outbuf = NULL;
+@@ -1445,0 +1446,3 @@
++    if (size == SIZE_MAX)
++        goto out;
++
+@@ -1447 +1450 @@
+-        size_t osize = size;
++        size_t osize = size + 1;
+@@ -1449 +1452 @@
+-        size_t oleft = size - 1;
++        size_t oleft = size;
+@@ -1471 +1474,3 @@
+-                    char *nbuf = realloc(outbuf, osize + size);
++                    char *nbuf = NULL;
++                    if (size <= SIZE_MAX - osize)
++                        nbuf = realloc(outbuf, osize + size);
+@@ -1617,0 +1623,2 @@
++        if (bufsize == SIZE_MAX)
++            return 0;
+--- a/libass/ass_filesystem.c
++++ b/libass/ass_filesystem.c
+@@ -371,0 +372 @@
++        free(wpath);
+@@ -375,0 +377 @@
++    free(wpath);
+--- a/libass/ass_fontselect.c
++++ b/libass/ass_fontselect.c
+@@ -1003 +1002,0 @@
+-            free(ft);
+--- a/libass/ass_outline.c
++++ b/libass/ass_outline.c
+@@ -82 +82,2 @@
+-    return labs(pt->x) <= OUTLINE_MAX && labs(pt->y) <= OUTLINE_MAX;
++    return pt->x >= -OUTLINE_MAX && pt->x <= OUTLINE_MAX &&
++           pt->y >= -OUTLINE_MAX && pt->y <= OUTLINE_MAX;
+@@ -253,2 +254,2 @@
+-    assert(abs(x0) <= OUTLINE_MAX && abs(y0) <= OUTLINE_MAX);
+-    assert(abs(x1) <= OUTLINE_MAX && abs(y1) <= OUTLINE_MAX);
++    assert(vec_in_range((ASS_Vector) { x0, y0 }, OUTLINE_MAX));
++    assert(vec_in_range((ASS_Vector) { x1, y1 }, OUTLINE_MAX));
+@@ -282 +283 @@
+-    if (abs(pt.x) > OUTLINE_MAX || abs(pt.y) > OUTLINE_MAX)
++    if (!vec_in_range(pt, OUTLINE_MAX))
+@@ -331,2 +332 @@
+-    assert(abs(offs.x) <= INT32_MAX - OUTLINE_MAX);
+-    assert(abs(offs.y) <= INT32_MAX - OUTLINE_MAX);
++    assert(vec_in_range(offs, INT32_MAX - OUTLINE_MAX));
+@@ -336 +336 @@
+-        if (abs(pt.x) > OUTLINE_MAX || abs(pt.y) > OUTLINE_MAX)
++        if (!vec_in_range(pt, OUTLINE_MAX))
+@@ -380 +380,2 @@
+-        if (abs(pt[i].x) > lim_x || abs(pt[i].y) > lim_y) {
++        if (pt[i].x < -lim_x || pt[i].x > lim_x ||
++            pt[i].y < -lim_y || pt[i].y > lim_y) {
+@@ -1523 +1524 @@
+-        assert(abs(path->points[i].x) <= OUTLINE_MAX && abs(path->points[i].y) <= OUTLINE_MAX);
++        assert(vec_in_range(path->points[i], OUTLINE_MAX));
+--- a/libass/ass_outline.h
++++ b/libass/ass_outline.h
+@@ -89,0 +90,6 @@
++// well-defined for the whole int32_t range, unlike abs()-based checks
++static inline bool vec_in_range(ASS_Vector pt, int32_t lim)
++{
++    return pt.x >= -lim && pt.x <= lim && pt.y >= -lim && pt.y <= lim;
++}
++
+--- a/libass/ass_parse.c
++++ b/libass/ass_parse.c
+@@ -222 +222 @@
+-        scale = argtoi32(args[0]);
++        scale = FFMAX(argtoi32(args[0]), 1);
+--- a/libass/ass_rasterizer.c
++++ b/libass/ass_rasterizer.c
+@@ -276 +276 @@
+-        assert(abs(path->points[i].x) <= OUTLINE_MAX && abs(path->points[i].y) <= OUTLINE_MAX);
++        assert(vec_in_range(path->points[i], OUTLINE_MAX));
+--- a/libass/ass_render.c
++++ b/libass/ass_render.c
+@@ -1264,2 +1264,8 @@
+-            v->advance = bbox.x_max - bbox.x_min;
+-            v->asc = bbox.y_max - bbox.y_min;
++            int64_t width = (int64_t) bbox.x_max - bbox.x_min;
++            int64_t height = (int64_t) bbox.y_max - bbox.y_min;
++            if (width < 0 || width > INT32_MAX || height < 0 || height > INT32_MAX) {
++                ass_outline_free(&v->outline[0]);
++                return 1;
++            }
++            v->advance = (int) width;
++            v->asc = (int) height;
+--- a/libass/ass_shaper.c
++++ b/libass/ass_shaper.c
+@@ -294,5 +294,2 @@
+-  hb_blob_t *blob = hb_blob_create(buf, len, HB_MEMORY_MODE_WRITABLE, buf, free);
+-  if (len > 0 && hb_blob_is_immutable(blob))
+-      free(buf);
+-
+-  return blob;
++  // HarfBuzz frees buf itself if the blob cannot be created
++  return hb_blob_create(buf, len, HB_MEMORY_MODE_WRITABLE, buf, free);
