@@ -84,7 +84,7 @@ build_libmpv() (
       library=libmpv.so.2
       installed="${prefix}/lib/${library}" ;;
     win)
-      platform=(-Dwasapi=enabled)
+      platform=(-Dwasapi=enabled -Dwin32-threads=enabled)
       export LDFLAGS="${LDFLAGS} -static"
       library=libmpv-2.dll
       installed="${prefix}/bin/${library}"

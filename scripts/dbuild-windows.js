@@ -494,6 +494,7 @@ function Test-Msys([string] $system, [string] $compiler, [string] $prefix) {
   try {
     $check = 'set -e; test "$MSYSTEM" = ' + $system + '; command -v bash; command -v ' + $compiler + '; test -x ' + $prefix + '/bin/' + $compiler + '; command -v cmake; command -v make; command -v git; command -v curl; command -v perl; command -v tar; command -v python3 || command -v python; command -v pkg-config || command -v pkgconf; command -v autoconf; command -v automake; command -v libtoolize; command -v 7z || command -v 7zz || test -x /usr/lib/p7zip/7z.exe'
     if ($system -ne 'CLANGARM64') { $check += '; command -v nasm' }
+    $check += '; command -v patch'
     ${product.libmpv ? "$check += '; command -v meson; command -v ninja'" : ""}
     & $bash '--login' '-c' $check
     if ($LASTEXITCODE -ne 0) { throw "MSYS2 $system toolchain check failed" }
