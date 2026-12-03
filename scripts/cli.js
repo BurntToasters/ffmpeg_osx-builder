@@ -372,9 +372,10 @@ function packOne(targetOs, arch, directory, publish) {
     for (const source of notices) {
       fs.copyFileSync(path.join(REPO_ROOT, source), path.join(noticeDir, path.basename(source)));
     }
+    const archiveOptions = product.libmpv ? ["-mf=off"] : [];
     const operations = [
-      [directory, ["a", "-t7z", "-mx=9", candidate, ...names]],
-      [noticeDir, ["a", "-t7z", "-mx=9", candidate, ...notices.map((file) => path.basename(file))]],
+      [directory, ["a", "-t7z", "-mx=9", ...archiveOptions, candidate, ...names]],
+      [noticeDir, ["a", "-t7z", "-mx=9", ...archiveOptions, candidate, ...notices.map((file) => path.basename(file))]],
       [stage, ["t", candidate]],
     ];
     for (const [cwd, args] of operations) {
