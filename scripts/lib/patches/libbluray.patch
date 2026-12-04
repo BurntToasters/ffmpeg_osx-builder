@@ -1,0 +1,69 @@
+Builder backport: validate empty seek maps and count bounds (CVE-2026-112282 and CVE-2026-112283).
+Upstream: https://code.videolan.org/videolan/libbluray/-/commit/3626f53c14626e8fbe699f6d7b3dc5707cb776eb
+Upstream: https://code.videolan.org/videolan/libbluray/-/commit/9be605a5c6377631eba3c2c99290a64dd7a2f604
+Upstream: https://code.videolan.org/videolan/libbluray/-/commit/c185c9b09cfaf9e80f61b6f0ce5ede73f2d88a0f
+Upstream: https://code.videolan.org/videolan/libbluray/-/commit/734e1bb887b84b5107df238153b7794cfab6e4eb
+Upstream: https://code.videolan.org/videolan/libbluray/-/commit/f69ecfc3f26ce01425e2e7e30bd4ff7d0e3feedb
+Upstream: https://code.videolan.org/videolan/libbluray/-/commit/45f9549018b32878d46774514bdc2b139a281e97
+Upstream: https://code.videolan.org/videolan/libbluray/-/commit/8f311271c1e5389a1a7a327d38d5672642efbab4
+
+--- a/src/libbluray/bdnav/clpi_parse.c
++++ b/src/libbluray/bdnav/clpi_parse.c
+@@ -340,0 +341,6 @@
++        if (coarse[ii].ref_ep_fine_id >= ee->num_ep_fine) {
++            BD_DEBUG(DBG_HDMV | DBG_CRIT, "clpi_parse: invalid EP fine reference %u\n", coarse[ii].ref_ep_fine_id);
++            if (ee->num_ep_fine > 0) {
++                coarse[ii].ref_ep_fine_id = ee->num_ep_fine - 1;
++            }
++        }
+@@ -345 +351 @@
+-    if (bs_seek_byte(bits, ee->ep_map_stream_start_addr+fine_start) < 0) {
++    if (bs_seek_byte(bits, (int64_t)ee->ep_map_stream_start_addr+fine_start) < 0) {
+@@ -429 +435,2 @@
+-        if (stc_id < atc->offset_stc_id + atc->num_stc_seq) {
++        if (stc_id >= atc->offset_stc_id &&
++            stc_id < atc->offset_stc_id + atc->num_stc_seq) {
+@@ -458,0 +466,7 @@
++
++    if (!entry->num_ep_coarse || !entry->num_ep_fine) {
++        if (before) {
++            return 0;
++        }
++        return cl->clip.num_source_packets;
++    }
+@@ -537,0 +552,3 @@
++    if (jj < 0) {
++        jj = 0;
++    }
+@@ -554,0 +572,5 @@
++    if (cpi->num_stream_pid < 1 || !cpi->entry) {
++        *time = 0;
++        return 0;
++    }
++
+@@ -556,0 +579,4 @@
++    if (!entry->num_ep_coarse || !entry->num_ep_fine) {
++        *time = 0;
++        return 0;
++    }
+@@ -590 +616,3 @@
+-        jj--;
++        if (jj > 0) {
++            jj--;
++        }
+@@ -625,0 +654,4 @@
++    if (jj < 0 || jj >= entry->num_ep_fine) {
++        *time = 0;
++        return cl->clip.num_source_packets;
++    }
+@@ -636 +668,4 @@
+-    bs_skip(bits, 32); // length
++    uint32_t length = bs_read(bits, 32);
++    if (length < 4 || bs_avail(bits) < 32) {
++        return 0;
++    }
+@@ -637,0 +673,4 @@
++    if (es->num_point > (length - 4) / 4 || bs_avail(bits) / 32 < es->num_point) {
++        es->num_point = 0;
++        return 0;
++    }

@@ -1,0 +1,9 @@
+diff --git a/video/out/mac/view.swift b/video/out/mac/view.swift
+--- a/video/out/mac/view.swift
++++ b/video/out/mac/view.swift
+@@ -31,4 +31,4 @@
+     override var isOpaque: Bool {
+-        if let metalLayer = layer as? MetalLayer {
++        if let metalLayer = layer as? CAMetalLayer {
+             return !metalLayer.isOpaque
+         }

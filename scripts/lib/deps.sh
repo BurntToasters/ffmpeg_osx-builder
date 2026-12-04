@@ -145,10 +145,12 @@ build_x264() {
   fi
   (
     cd "${COMPILED}/x264"
-    ./configure --prefix="${SOURCE}" --disable-shared --enable-static --enable-pic \
+    # The locked stable commit is on upstream master. version.sh counts its
+    # history relative to this ref, which an isolated checkout does not fetch.
+    git update-ref refs/remotes/origin/master HEAD
+    ./configure --prefix="${SOURCE}" --enable-static --enable-pic \
       ${host[@]+"${host[@]}"}
     run_make
-    make install-lib-static || true
   )
 }
 
@@ -260,6 +262,9 @@ build_expat() {
   log "♻️ Compiling expat"
   (
     cd "${COMPILED}/expat-${EXPAT_VER}"
+    if [ "${USE_HARDCODED}" = false ]; then
+      apply_source_backport "scripts/lib/patches/expat.patch" patch
+    fi
     configure_static
     run_make
   )
@@ -272,7 +277,7 @@ build_gettext() {
 
 build_libpng() {
   prepare_tarball "libpng" "${LIBPNG_VER}" \
-    "https://download.sourceforge.net/libpng/libpng-${LIBPNG_VER}.tar.gz" \
+    "https://downloads.sourceforge.net/project/libpng/libpng16/${LIBPNG_VER}/libpng-${LIBPNG_VER}.tar.${DIST_TARBALL_EXT}" \
     "libpng-${LIBPNG_VER}"
   log "♻️ Compiling libpng"
   (
@@ -306,8 +311,16 @@ build_fribidi() {
   log "♻️ Compiling fribidi"
   (
     cd "${COMPILED}/fribidi-${FRIBIDI_VER}"
-    configure_static --disable-silent-rules --disable-debug --disable-dependency-tracking
-    run_make
+    if [ "${USE_HARDCODED}" = true ]; then
+      configure_static --disable-silent-rules --disable-debug --disable-dependency-tracking
+      run_make
+    else
+      meson setup build --prefix="$(native_path "${SOURCE}")" --libdir=lib \
+        --default-library=static --buildtype=release --wrap-mode=nodownload \
+        -Db_staticpic=true -Ddocs=false -Dbin=false -Dtests=false
+      meson compile -C build -j "${JOBS}"
+      meson install -C build --no-rebuild
+    fi
   )
   if [ "${TARGET_OS}" = "win" ]; then
     add_pc_cflags fribidi.pc -DFRIBIDI_LIB_STATIC
@@ -316,7 +329,7 @@ build_fribidi() {
 
 build_freetype() {
   prepare_tarball "freetype" "${FREETYPE_VER}" \
-    "https://download-mirror.savannah.gnu.org/releases/freetype/freetype-${FREETYPE_VER}.tar.gz" \
+    "https://downloads.sourceforge.net/project/freetype/freetype2/${FREETYPE_VER}/freetype-${FREETYPE_VER}.tar.${DIST_TARBALL_EXT}" \
     "freetype-${FREETYPE_VER}"
   log "♻️ Compiling freetype"
   (
@@ -345,6 +358,9 @@ build_fontconfig() {
   fi
   (
     cd "${COMPILED}/fontconfig-${FONTCONFIG_VER}"
+    if [ "${USE_HARDCODED}" = false ]; then
+      apply_source_backport "scripts/lib/patches/fontconfig.patch" patch
+    fi
     configure_static "${extra[@]}"
     make -j "${JOBS}"
     if [ "${TARGET_OS}" = "linux" ]; then
@@ -365,8 +381,17 @@ build_harfbuzz() {
   log "♻️ Compiling harfbuzz"
   (
     cd "${COMPILED}/harfbuzz-${HARFBUZZ_VER}"
-    configure_static
-    run_make
+    if [ "${USE_HARDCODED}" = true ]; then
+      configure_static
+      run_make
+    else
+      meson setup build --prefix="$(native_path "${SOURCE}")" --libdir=lib \
+        --default-library=static --buildtype=release --wrap-mode=nodownload \
+        -Db_staticpic=true -Dauto_features=disabled -Dfreetype=enabled \
+        -Dutilities=disabled -Dtests=disabled -Dsubset=disabled
+      meson compile -C build -j "${JOBS}"
+      meson install -C build --no-rebuild
+    fi
   )
   if [ "${TARGET_OS}" = "win" ]; then
     # harfbuzz is C++ and its autotools .pc lists neither the C++ runtime nor
@@ -390,6 +415,9 @@ build_libass() {
   fi
   (
     cd "${COMPILED}/libass-${LIBASS_VER}"
+    if [ "${USE_HARDCODED}" = false ]; then
+      apply_source_backport "scripts/lib/patches/libass.patch" patch
+    fi
     configure_static ${extra[@]+"${extra[@]}"}
     run_make
   )
@@ -440,8 +468,10 @@ build_libvorbis() {
 }
 
 build_theora() {
+  local extension=gz
+  if [ "${USE_HARDCODED}" = true ]; then extension=bz2; fi
   prepare_tarball "libtheora" "${THEORA_VER}" \
-    "https://downloads.xiph.org/releases/theora/libtheora-${THEORA_VER}.tar.bz2" \
+    "https://downloads.xiph.org/releases/theora/libtheora-${THEORA_VER}.tar.${extension}" \
     "libtheora-${THEORA_VER}"
   log "♻️ Compiling theora"
   (
@@ -493,6 +523,9 @@ build_openjpeg() {
   log "♻️ Compiling OpenJPEG"
   (
     cd "${COMPILED}/openjpeg-${OPENJPEG_VER}"
+    if [ "${USE_HARDCODED}" = false ]; then
+      apply_source_backport "scripts/lib/patches/openjpeg.patch" patch
+    fi
     # OpenJPEG < 2.5.1 only installs libopenjp2.pc by default on UNIX, and
     # FFmpeg finds it through pkg-config. Ask for it explicitly (no-op later).
     cmake_configure -DBUILD_CODEC=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_PKGCONFIG_FILES=ON .
@@ -511,14 +544,16 @@ build_aom() {
   # Windows; aom 3.5 reports plain NEON on Apple (and MinGW, patched below).
   (
     cd "${COMPILED}/aom"
-    # NASM 3.x moved -Ox from `nasm -hf` to `nasm -hO`; backport upstream
-    # aom 6d2b7f71b9 (in v3.14+) so Homebrew/MSYS2 NASM 3 passes test_nasm.
-    # Reuse the variable of the existing -hf call (AS_EXECUTABLE in aom 3.5,
-    # CMAKE_ASM_NASM_COMPILER in aom 3.9).
-    perl -0pi -e 's/(execute_process\(COMMAND (\$\{\w+\}) -hf\s+OUTPUT_VARIABLE nasm_helptext\)\n\n)( *)if\(NOT "\$\{nasm_helptext\}" MATCHES "-Ox"\)/$1$3execute_process(COMMAND $2 -hO OUTPUT_VARIABLE nasm_helptext_o ERROR_QUIET)\n$3if(NOT "\${nasm_helptext}\${nasm_helptext_o}" MATCHES "-Ox")/' \
-      build/cmake/aom_optimization.cmake
-    grep -q 'nasm_helptext_o' build/cmake/aom_optimization.cmake ||
-      die "libaom aom_optimization.cmake no longer matches the NASM 3 patch"
+    if [ "${AOM_TAG}" = v3.5.0 ]; then
+      # NASM 3.x moved -Ox from `nasm -hf` to `nasm -hO`; backport upstream
+      # aom 6d2b7f71b9 (in v3.14+) so Homebrew/MSYS2 NASM 3 passes test_nasm.
+      # Reuse the variable of the existing -hf call (AS_EXECUTABLE in aom 3.5,
+      # CMAKE_ASM_NASM_COMPILER in aom 3.9).
+      perl -0pi -e 's/(execute_process\(COMMAND (\$\{\w+\}) -hf\s+OUTPUT_VARIABLE nasm_helptext\)\n\n)( *)if\(NOT "\$\{nasm_helptext\}" MATCHES "-Ox"\)/$1$3execute_process(COMMAND $2 -hO OUTPUT_VARIABLE nasm_helptext_o ERROR_QUIET)\n$3if(NOT "\${nasm_helptext}\${nasm_helptext_o}" MATCHES "-Ox")/' \
+        build/cmake/aom_optimization.cmake
+      grep -q 'nasm_helptext_o' build/cmake/aom_optimization.cmake ||
+        die "libaom aom_optimization.cmake no longer matches the NASM 3 patch"
+    fi
     # aom < 3.8 (aom_ports/arm_cpudetect.c) only detects arm CPU features with
     # MSVC, Android, Linux or Apple and #errors on MinGW. Those versions have
     # no SVE code, so report plain NEON (baseline on AArch64) like Apple does.
@@ -531,8 +566,11 @@ build_aom() {
     rm -rf aom_build
     mkdir aom_build
     cd aom_build
-    cmake_configure "${COMPILED}/aom" -DENABLE_TESTS=0 -DENABLE_EXAMPLES=0 \
-      -DENABLE_TOOLS=0 -DENABLE_DOCS=0 -DLIBTYPE=STATIC \
+    local targets=(-DENABLE_TESTS=0 -DENABLE_EXAMPLES=0 -DENABLE_TOOLS=0 -DENABLE_DOCS=0)
+    if [ "${USE_HARDCODED}" = false ]; then
+      targets+=(-DENABLE_APPS=0)
+    fi
+    cmake_configure "${COMPILED}/aom" "${targets[@]}" -DLIBTYPE=STATIC \
       -DAOM_TARGET_CPU="$(aom_cpu)"
     run_make
   )
@@ -601,9 +639,8 @@ build_kvazaar() {
   fi
   (
     cd "${COMPILED}/kvazaar-${KVAZAAR_VER}"
-    if [ -f ./autogen.sh ]; then
-      sh ./autogen.sh
-    fi
+    # The release tarball needs only autoconf. Its Git bootstrap searches parent checkouts.
+    autoreconf -if
     configure_static ${extra[@]+"${extra[@]}"}
     run_make
   )
@@ -634,6 +671,9 @@ build_libbluray() {
   log "♻️ Compiling libbluray"
   (
     cd "${COMPILED}/libbluray"
+    if [ "${USE_HARDCODED}" = false ]; then
+      apply_source_backport "scripts/lib/patches/libbluray.patch" patch
+    fi
     namespace_libbluray_private_symbols
     ./bootstrap
     configure_static --disable-dependency-tracking --disable-silent-rules \
@@ -876,11 +916,16 @@ platform_build_script() {
 deps_fingerprint() {
   {
     echo "deps-fingerprint-v1"
+    if [ "${DBUILD_PRODUCT:-}" = "libmpv" ]; then
+      echo "libmpv $(sha256_file "${REPO_DIR}/libmpv/native.sh")"
+    fi
     echo "target=${TARGET_OS}-${TARGET_ARCH} hardcoded=${USE_HARDCODED} prefix=${SOURCE}"
-    local file
-    for file in "${LIB_DIR}/common.sh" "${LIB_DIR}/deps.sh" "${LIB_DIR}/versions.sh" \
+    local file digest
+    for file in "${LIB_DIR}/common.sh" "${LIB_DIR}/deps.sh" "${LIB_DIR}/versions.sh" "${LIB_DIR}"/patches/*.patch \
+      "${REPO_DIR}/scripts/source-notices.py" "${REPO_DIR}/scripts/source-provenance.py" \
       "$(platform_build_script)" "${SOURCE_CHECKSUMS}" "${SOURCE_GIT_LOCKS}"; do
-      echo "$(basename "${file}") $(sha256_file "${file}")"
+      digest=$(sha256_file "${file}") || return 1
+      echo "$(basename "${file}") ${digest}"
     done
     echo "CC=${CC:-} CXX=${CXX:-} MSYSTEM=${MSYSTEM:-} HOST=${HOST_TRIPLET}"
     echo "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}"
@@ -888,7 +933,15 @@ deps_fingerprint() {
     echo "CMAKE=${CMAKE_PLATFORM_ARGS[*]:-}"
     ${CC} --version 2>&1 || true
     ${CXX} --version 2>&1 || true
-    cmake --version 2>&1 || true
+    echo "SDKROOT=${SDKROOT:-} AR=${AR:-ar} RANLIB=${RANLIB:-ranlib}"
+    local tool
+    for tool in cmake autoconf automake "${PKG_CONFIG:-pkg-config}"; do
+      "${tool}" --version || return 1
+    done
+    if [ "${USE_HARDCODED}" = false ] || [ "${TARGET_OS}" = linux ] || [ "${DBUILD_PRODUCT:-}" = libmpv ]; then
+      meson --version || return 1
+      ninja --version || return 1
+    fi
     nasm -v 2>&1 || true
     case "${TARGET_OS}" in
       macos) xcrun --show-sdk-version 2>&1 || true ;;
@@ -907,10 +960,13 @@ deps_fingerprint() {
 # matches. A missing or stale prefix is wiped and rebuilt from scratch.
 build_or_reuse_deps() {
   local stamp="${SOURCE}/.deps-fingerprint"
+  local NOTICE_PARTS="${COMPILED}/.dependency-notices"
+  local notices="${SOURCE}/.dependency-notices.txt"
   local fingerprint
   fingerprint=$(deps_fingerprint)
   if [ "${FFMPEG_REUSE_DEPS:-0}" = "1" ] && [ -f "${stamp}" ] &&
-    [ "$(cat "${stamp}")" = "${fingerprint}" ]; then
+    [ "$(cat "${stamp}")" = "${fingerprint}" ] && [ -s "${notices}" ] &&
+    [ -f "${notices}.sha256" ] && [ "$(sha256_file "${notices}")" = "$(cat "${notices}.sha256")" ]; then
     log "♻️ Reusing dependency prefix ${SOURCE} (fingerprint ${fingerprint:0:12})"
     run_prepare_prefix
     return 0
@@ -922,6 +978,8 @@ build_or_reuse_deps() {
   mkdir -p "${SOURCE}"
   run_prepare_prefix
   build_all_deps
+  "$(python_bin)" "${REPO_DIR}/scripts/source-notices.py" merge "${notices}" "${NOTICE_PARTS}"
+  sha256_file "${notices}" > "${notices}.sha256"
   printf '%s\n' "${fingerprint}" > "${stamp}"
 }
 

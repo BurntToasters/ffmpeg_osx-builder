@@ -171,37 +171,36 @@ should_use_macos_ramdisk() {
   [ "${ram}" -ge 68719476736 ]
 }
 
-macos_ramdisk_volume() {
-  echo "tempdisk-${TARGET_ARCH}"
-}
-
-macos_ramdisk_mount() {
-  echo "/Volumes/$(macos_ramdisk_volume)"
-}
-
 cleanup_ramdisk() {
-  local mount="${1:-$(macos_ramdisk_mount)}"
-  if [ -d "${mount}" ] && command -v df >/dev/null 2>&1 && df | grep -q "${mount}"; then
-    log "⏏ Ejecting ramdisk ${mount}..."
-    diskutil eject "${mount}" || true
-    sleep 1
-  fi
+  [ -n "${RAMDISK_DEVICE:-}" ] || return 0
+  log "⏏ Detaching builder ramdisk ${RAMDISK_DEVICE}..."
+  hdiutil detach "${RAMDISK_DEVICE}" || return 1
+  RAMDISK_DEVICE=""
 }
 
 create_macos_ramdisk() {
-  local volume mount disk_id
-  volume=$(macos_ramdisk_volume)
-  mount=$(macos_ramdisk_mount)
-  cleanup_ramdisk "${mount}"
-  log "♻️ Creating ramdisk (35.8 GB) at ${mount}..."
-  disk_id=$(hdid -nomount ram://70000000 | awk '{ print $1 }')
-  newfs_hfs -v "${volume}" "${disk_id}"
-  diskutil mount "${disk_id}"
-  sleep 1
+  local volume="tempdisk-${TARGET_ARCH}"
+  log "♻️ Creating ramdisk (35.8 GB) for ${volume}..."
+  local device
+  device=$(hdid -nomount ram://70000000 | awk 'NF { print $1 }')
+  [[ "${device}" =~ ^/dev/disk[0-9]+$ ]] || die "Unexpected ramdisk device."
+  RAMDISK_DEVICE=${device}
+  newfs_hfs -v "${volume}" "${RAMDISK_DEVICE}"
+  diskutil mount "${RAMDISK_DEVICE}"
+  # A pre-existing volume can already occupy the preferred label.
+  WORK_ROOT=$(diskutil info -plist "${RAMDISK_DEVICE}" |
+    "$(python_bin)" -c 'import plistlib, sys
+info = plistlib.load(sys.stdin.buffer)
+if info.get("DeviceNode") != sys.argv[1] or not info.get("Mounted"):
+    sys.exit("Could not verify builder ramdisk mount")
+print(info["MountPoint"])' "${RAMDISK_DEVICE}")
+  [[ "${WORK_ROOT}" = /Volumes/* ]] && [ -d "${WORK_ROOT}" ] || die "Unexpected ramdisk mount point."
 }
 
 init_build() {
   SUCCESS=false
+  RAMDISK_DEVICE=""
+  WORKSPACE_LOCK=""
   TARGET_OS="${FFMPEG_BUILD_OS:-}"
   TARGET_ARCH="${FFMPEG_BUILD_ARCH:-}"
   REPO_DIR="${FFMPEG_REPO_DIR:-$(pwd)}"
@@ -250,7 +249,7 @@ init_build() {
   [ -n "${SRC_CACHE}" ] || die "FFMPEG_SRC_CACHE must not be empty."
   SOURCE_CHECKSUMS="${REPO_DIR}/source-checksums.sha256"
   SOURCE_GIT_LOCKS="${REPO_DIR}/source-git-locks.txt"
-  BIN_OUT="${REPO_DIR}/bin/${TARGET_OS}/${TARGET_ARCH}"
+  BIN_OUT="${FFMPEG_ARTIFACT_DIR:-${REPO_DIR}/bin/${TARGET_OS}/${TARGET_ARCH}}"
   CMAKE_PLATFORM_ARGS=()
   # GNU triplet for --build/--host; only set where config.guess is wrong (win).
   HOST_TRIPLET=""
@@ -279,11 +278,20 @@ init_build() {
 }
 
 cleanup_exit() {
-  if [ "${SUCCESS:-false}" = "true" ]; then
+  local status=$?
+  if [ -n "${WORKSPACE_LOCK:-}" ]; then
+    rmdir "${WORKSPACE_LOCK}" || status=1
+  fi
+  if ! cleanup_ramdisk; then
+    log "Could not detach builder ramdisk ${RAMDISK_DEVICE}." >&2
+    [ "${status}" -ne 0 ] || status=1
+  fi
+  if [ "${status}" -eq 0 ] && [ "${SUCCESS:-false}" = "true" ]; then
     log "🎉 Build finished successfully!"
   else
     log "❌ Build failed. Check the error above."
   fi
+  exit "${status}"
 }
 
 setup_workspace() {
@@ -291,7 +299,6 @@ setup_workspace() {
     WORKSPACE_KIND=preset
   elif should_use_macos_ramdisk; then
     create_macos_ramdisk
-    WORK_ROOT="$(macos_ramdisk_mount)"
     WORKSPACE_KIND=ramdisk
   elif [ -n "${RUNNER_TEMP:-}" ]; then
     WORK_ROOT="${RUNNER_TEMP}/ffmpeg-build-${TARGET_OS}-${TARGET_ARCH}"
@@ -299,6 +306,12 @@ setup_workspace() {
     WORK_ROOT="${REPO_DIR}/work/${TARGET_OS}-${TARGET_ARCH}"
   fi
 
+  mkdir -p "${WORK_ROOT}"
+  WORK_ROOT=$(cd "${WORK_ROOT}" && pwd -P)
+  [ "${WORK_ROOT}" != / ] || die "The filesystem root cannot be a build workspace."
+  local lock="${WORK_ROOT}/.ffmpeg-build.lock"
+  mkdir "${lock}" || die "Workspace busy: ${lock}. A crashed build can leave this empty directory."
+  WORKSPACE_LOCK="${lock}"
   SOURCE="${WORK_ROOT}/sw"
   COMPILED="${WORK_ROOT}/compile"
   # FFmpeg installs outside ${SOURCE} so that ${SOURCE} holds only the
@@ -311,13 +324,15 @@ setup_workspace() {
     rm -rf "${SOURCE}" "${COMPILED}" "${FFMPEG_PREFIX}"
   fi
   mkdir -p "${SOURCE}" "${COMPILED}"
+  local profile=default
+  if [ "${USE_HARDCODED}" = true ]; then profile=hardcoded; fi
+  "$(python_bin)" "${REPO_DIR}/scripts/source-provenance.py" begin "${REPO_DIR}" \
+    "${COMPILED}" "${DBUILD_PRODUCT:-ffmpeg}" "${TARGET_OS}" "${profile}"
   log "📂 Workspace ${WORKSPACE_KIND}: ${WORK_ROOT}"
 }
 
 cleanup_workspace() {
-  if [ "${WORKSPACE_KIND}" = "ramdisk" ]; then
-    cleanup_ramdisk
-  else
+  if [ "${WORKSPACE_KIND}" != "ramdisk" ]; then
     [ -z "${COMPILED:-}" ] || rm -rf "${COMPILED}"
     [ -z "${FFMPEG_PREFIX:-}" ] || rm -rf "${FFMPEG_PREFIX}"
   fi
@@ -374,12 +389,17 @@ require_host_tools() {
   if [ "${TARGET_OS}" != "win" ] && ! command -v gperf >/dev/null 2>&1; then
     missing+=("gperf")
   fi
-  # Only the Linux VAAPI recipes (libdrm, libva) build with meson.
-  if [ "${TARGET_OS}" = "linux" ]; then
-    local meson_tool
-    for meson_tool in meson ninja; do
-      if ! command -v "${meson_tool}" >/dev/null 2>&1; then
-        missing+=("${meson_tool}")
+  local build_tools=()
+  if [ "${USE_HARDCODED}" = false ]; then
+    build_tools+=(patch)
+  fi
+  if [ "${USE_HARDCODED}" = false ] || [ "${TARGET_OS}" = linux ] || [ "${DBUILD_PRODUCT:-}" = libmpv ]; then
+    build_tools+=(meson ninja)
+  fi
+  if ((${#build_tools[@]})); then
+    for tool in "${build_tools[@]}"; do
+      if ! command -v "${tool}" >/dev/null 2>&1; then
+        missing+=("${tool}")
       fi
     done
   fi
@@ -495,6 +515,7 @@ verify_archive_checksum() {
   if [ "${actual}" != "${expected}" ]; then
     die "SHA-256 mismatch for ${filename} (expected ${expected}, got ${actual})"
   fi
+  REPLY=${actual}
 }
 
 expected_git_commit() {
@@ -507,72 +528,126 @@ expected_git_commit() {
   echo "${expected}"
 }
 
-prepare_tarball() {
-  local name=$1
-  local ver=$2
-  local url=$3
-  local target_folder=$4
-  local archive_name
+record_source_notices() {
+  "$(python_bin)" "${REPO_DIR}/scripts/source-notices.py" record \
+    "${NOTICE_PARTS:-${COMPILED}/.product-notices}" "$@"
+}
+
+apply_source_backport() {
+  local rel=$1 mode=$2 snapshot="${COMPILED}/.applied-backports/$1"
+  mkdir -p "$(dirname "${snapshot}")"
+  cp "${REPO_DIR}/${rel}" "${snapshot}"
+  case "${mode}" in
+    patch) patch -f -p1 < "${snapshot}" || return 1 ;;
+    git) git apply "${snapshot}" || return 1 ;;
+    *) die "Unknown backport mode: ${mode}" ;;
+  esac
+  "$(python_bin)" "${REPO_DIR}/scripts/source-provenance.py" backport \
+    "${NOTICE_PARTS:-${COMPILED}/.product-notices}" "${rel}" "${snapshot}"
+}
+
+finish_product_notices() {
+  local directory=$1 product=$2
+  "$(python_bin)" "${REPO_DIR}/scripts/source-provenance.py" finish "${REPO_DIR}" \
+    "${COMPILED}" "${SOURCE}/.dependency-notices.txt" || return 1
+  "$(python_bin)" "${REPO_DIR}/scripts/source-notices.py" finish "${directory}" \
+    "${product}" "${TARGET_OS}" "${TARGET_ARCH}" "${SOURCE}/.dependency-notices.txt" \
+    "${COMPILED}/.product-notices"
+}
+
+prepare_tarball() (
+  local name=$1 ver=$2 url=$3 target_folder=$4
+  local archive_name cached scratch snapshot cached_tmp="" extracted_dir
   archive_name=$(basename "${url}")
+  cached="${SRC_CACHE}/${archive_name}"
+  scratch=$(mktemp -d "${COMPILED}/.archive.XXXXXXXX")
+  trap 'rm -rf "${scratch}"; [ -z "${cached_tmp}" ] || rm -f "${cached_tmp}"' EXIT
+  snapshot="${scratch}/${archive_name}"
 
   log "📥 Preparing ${name} ${ver}..."
-  if [ ! -f "${SRC_CACHE}/${archive_name}" ]; then
+  if [ -f "${cached}" ]; then
+    cp "${cached}" "${snapshot}"
+  else
     log "Downloading ${url}..."
-    rm -f "${SRC_CACHE}/${archive_name}.part"
     curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
       --connect-timeout 30 --max-time 600 --retry 3 --retry-all-errors \
-      -fL -o "${SRC_CACHE}/${archive_name}.part" "${url}"
-    mv "${SRC_CACHE}/${archive_name}.part" "${SRC_CACHE}/${archive_name}"
+      -fL -o "${snapshot}" "${url}"
   fi
+  verify_archive_checksum "${snapshot}"
+  local sha256=${REPLY}
+  validate_archive "${snapshot}"
+  extracted_dir="${REPLY}"
+  mkdir "${scratch}/tree"
+  tar -xf "${snapshot}" -C "${scratch}/tree"
 
-  verify_archive_checksum "${SRC_CACHE}/${archive_name}"
-  if ! tar -tf "${SRC_CACHE}/${archive_name}" >/dev/null 2>&1; then
-    die "Cached archive is invalid: ${SRC_CACHE}/${archive_name}"
+  if [ ! -f "${cached}" ]; then
+    cached_tmp=$(mktemp "${SRC_CACHE}/.archive.XXXXXXXX")
+    cp "${snapshot}" "${cached_tmp}"
+    mv -f "${cached_tmp}" "${cached}"
+    cached_tmp=""
   fi
+  target_folder=${target_folder:-${extracted_dir}}
+  rm -rf "${COMPILED}/${target_folder}"
+  mv "${scratch}/tree/${extracted_dir}" "${COMPILED}/${target_folder}"
+  record_source_notices "${name}" "${url} (SHA-256 ${sha256})" "${COMPILED}/${target_folder}"
+)
 
-  validate_archive "${SRC_CACHE}/${archive_name}"
-  local extracted_dir="${REPLY}"
-
-  log "Extracting ${archive_name}..."
-  tar -xf "${SRC_CACHE}/${archive_name}" -C "${COMPILED}"
-
-  if [ -n "${target_folder}" ] && [ "${extracted_dir}" != "${target_folder}" ]; then
-    rm -rf "${COMPILED}/${target_folder}"
-    mv "${COMPILED}/${extracted_dir}" "${COMPILED}/${target_folder}"
+# Existing caches can be worktrees. Use their object database only.
+checkout_locked_tree() {
+  local url=$1 commit=$2 cache=$3 dest=$4
+  shift 4
+  local git_dir="${cache}"
+  local tag_options=(--tags)
+  if [ "$#" -gt 0 ]; then tag_options=(--no-tags); fi
+  if [ -d "${cache}/.git" ]; then
+    git_dir="${cache}/.git"
   fi
+  local options=(--no-replace-objects -c maintenance.auto=false -c gc.auto=0
+    -c core.hooksPath=/dev/null -c core.longpaths=true -c fetch.fsckObjects=true)
+  if [ ! -f "${git_dir}/HEAD" ]; then
+    git "${options[@]}" init --bare --quiet "${git_dir}"
+  fi
+  if ! git "${options[@]}" --git-dir="${git_dir}" cat-file -e "${commit}^{commit}" 2>/dev/null; then
+    # Keep the pinned object reachable even when upstream later moves a branch.
+    if ! git "${options[@]}" --git-dir="${git_dir}" fetch --no-recurse-submodules "${tag_options[@]}" "$@" "${url}" \
+      "${commit}:refs/ffmpeg-locks/${commit}"; then
+      # Some servers only allow named refs.
+      git "${options[@]}" --git-dir="${git_dir}" fetch --no-recurse-submodules "${url}" \
+      '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
+      git "${options[@]}" --git-dir="${git_dir}" update-ref "refs/ffmpeg-locks/${commit}" "${commit}"
+    fi
+  fi
+  git "${options[@]}" init --quiet "${dest}"
+  git "${options[@]}" -C "${dest}" remote add origin "${url}"
+  git "${options[@]}" -C "${dest}" fetch --no-recurse-submodules "${tag_options[@]}" "$@" "${git_dir}" "${commit}"
+  git "${options[@]}" -C "${dest}" checkout --detach "${commit}"
 }
 
 prepare_git() {
-  local name=$1
-  local tag=$2
-  local url=$3
-  local target_folder=$4
-  local expected_commit
-  expected_commit=$(expected_git_commit "${name}" "${tag}")
+  local name=$1 ref=$2 url=$3 target_folder=$4
+  shift 4
+  local cache="${SRC_CACHE}/${name}" dest="${COMPILED}/${target_folder}" commit
+  commit=$(expected_git_commit "${name}" "${ref}")
+  log "📥 Preparing ${name} at ${commit}..."
+  rm -rf "${dest}"
+  checkout_locked_tree "${url}" "${commit}" "${cache}" "${dest}"
+  record_source_notices "${name}" "${url} @ ${commit}" "${dest}"
 
-  log "📥 Preparing ${name} (git ref ${tag})..."
-  # Recent git runs `git maintenance --auto` detached after fetch; it creates
-  # and deletes .git/objects/maintenance.lock while cp -R below is copying.
-  local repo="${SRC_CACHE}/${name}"
-  local nogc=(-c maintenance.auto=false -c gc.auto=0 -c core.longpaths=true)
-  if [ ! -d "${repo}" ]; then
-    git "${nogc[@]}" clone "${url}" "${repo}"
-  else
-    git "${nogc[@]}" -C "${repo}" remote set-url origin "${url}"
-  fi
-  git -C "${repo}" config maintenance.auto false
-  git -C "${repo}" config gc.auto 0
-
-  git "${nogc[@]}" -C "${repo}" fetch --all --tags --prune
-  git "${nogc[@]}" -C "${repo}" checkout --detach "${expected_commit}"
-  local actual_commit
-  actual_commit=$(git -C "${repo}" rev-parse HEAD)
-  if [ "${actual_commit}" != "${expected_commit}" ]; then
-    die "Git source lock mismatch for ${name}: expected ${expected_commit}, got ${actual_commit}"
-  fi
-
-  rm -rf "${COMPILED}/${target_folder}"
-  cp -R "${SRC_CACHE}/${name}" "${COMPILED}/${target_folder}"
+  local subpath module suburl subcommit subcache
+  for subpath in "$@"; do
+    git -C "${dest}" submodule init -- "${subpath}"
+    module=$(git -C "${dest}" config -f .gitmodules --get-regexp '^submodule\..*\.path$' |
+      awk -v path="${subpath}" '$2 == path { key=$1; sub(/^submodule\./, "", key); sub(/\.path$/, "", key); print key }')
+    [ -n "${module}" ] || die "Missing submodule ${subpath} in ${name}"
+    suburl=$(git -C "${dest}" config --get "submodule.${module}.url")
+    subcommit=$(git -C "${dest}" rev-parse "HEAD:${subpath}")
+    subcache="${SRC_CACHE}/.submodules/${name}/${subpath}"
+    if [ -d "${cache}/.git/modules/${module}" ]; then
+      subcache="${cache}/.git/modules/${module}"
+    fi
+    checkout_locked_tree "${suburl}" "${subcommit}" "${subcache}" "${dest}/${subpath}" --depth 1
+    record_source_notices "${name}/${subpath}" "${suburl} @ ${subcommit}" "${dest}/${subpath}"
+  done
 }
 
 remove_installed_shared() {
@@ -653,19 +728,58 @@ merge_static_libs() {
 }
 
 install_artifacts() {
-  mkdir -p "${BIN_OUT}"
-  # Remove first: macOS caches code signatures per vnode, so copying over a
-  # binary that already ran leaves a stale signature (SIGKILL on launch).
-  if [ "${TARGET_OS}" = "win" ]; then
-    rm -f "${BIN_OUT}/ffmpeg.exe" "${BIN_OUT}/ffprobe.exe"
-    cp "${FFMPEG_PREFIX}/bin/ffmpeg.exe" "${BIN_OUT}/ffmpeg.exe"
-    cp "${FFMPEG_PREFIX}/bin/ffprobe.exe" "${BIN_OUT}/ffprobe.exe"
-  else
-    rm -f "${BIN_OUT}/ffmpeg" "${BIN_OUT}/ffprobe"
-    cp "${FFMPEG_PREFIX}/bin/ffmpeg" "${BIN_OUT}/ffmpeg"
-    cp "${FFMPEG_PREFIX}/bin/ffprobe" "${BIN_OUT}/ffprobe"
-    chmod +x "${BIN_OUT}/ffmpeg" "${BIN_OUT}/ffprobe"
+  if [ "${DBUILD_PRODUCT:-}" = "libmpv" ]; then
+    build_libmpv
+    finish_product_notices "${FFMPEG_ARTIFACT_DIR:-${REPO_DIR}/bin/libmpv/${TARGET_OS}/${TARGET_ARCH}}" libmpv
+    return
   fi
+  mkdir -p "${BIN_OUT}"
+  local ext=""
+  if [ "${TARGET_OS}" = win ]; then ext=".exe"; fi
+  "$(python_bin)" - "${FFMPEG_PREFIX}/bin" "${BIN_OUT}" "${ext}" <<'PYTHON' || return 1
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+source, dest = map(Path, sys.argv[1:3])
+names = [name + sys.argv[3] for name in ("ffmpeg", "ffprobe")]
+stage = Path(tempfile.mkdtemp(prefix=".install-", dir=dest))
+keep_backup = False
+try:
+    for name in names:
+        shutil.copy2(source / name, stage / name)
+        if not sys.argv[3]:
+            (stage / name).chmod((stage / name).stat().st_mode | 0o111)
+        if (dest / name).is_dir():
+            raise IsADirectoryError(dest / name)
+    first, second = names
+    backup = stage / "previous"
+    if os.path.lexists(dest / first):
+        try:
+            os.link(dest / first, backup, follow_symlinks=False)
+        except OSError:
+            shutil.copy2(dest / first, backup, follow_symlinks=False)
+    # New inodes keep macOS signature caching independent of previous builds.
+    os.replace(stage / first, dest / first)
+    try:
+        os.replace(stage / second, dest / second)
+    except OSError:
+        if os.path.lexists(backup):
+            keep_backup = True
+            os.replace(backup, dest / first)
+            keep_backup = False
+        else:
+            (dest / first).unlink()
+        raise
+finally:
+    if keep_backup:
+        print(f"Previous binary retained at {stage / 'previous'}", file=sys.stderr)
+    else:
+        shutil.rmtree(stage)
+PYTHON
+  finish_product_notices "${BIN_OUT}" ffmpeg
   log "💾 Saved binaries to ${BIN_OUT}"
 }
 
@@ -673,3 +787,6 @@ install_artifacts() {
 source "${LIB_DIR}/deps.sh"
 # shellcheck source=ffmpeg.sh
 source "${LIB_DIR}/ffmpeg.sh"
+if [ "${DBUILD_PRODUCT:-}" = "libmpv" ]; then
+  source "${LIB_DIR}/../../libmpv/native.sh"
+fi

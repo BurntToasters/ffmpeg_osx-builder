@@ -6,6 +6,9 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const product = require("./lib/product");
+const { withArtifactStage, verifySmoke } = require("./lib/publication");
+const { acquireTarget } = require("./lib/target-lock");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const DOCKERFILE_RELATIVE = "docker/dbuild.Dockerfile";
@@ -26,9 +29,8 @@ function imageName(arch) {
   return `ffmpeg-osx-builder:dbuild-linux-${arch}-${hash.digest("hex").slice(0, 12)}`;
 }
 
-function fail(message, code = 1) {
-  console.error(`❌ ${message}`);
-  process.exit(code);
+function fail(message) {
+  throw new Error(message);
 }
 
 function usage() {
@@ -234,10 +236,22 @@ function volumeName(arch, kind) {
   return `ffmpeg-osx-builder-dbuild-linux-${arch}-${kind}`;
 }
 
-function mountArgs(arch) {
+function mountArgs(arch, stage, binaries) {
+  const sources = [
+    "package.json", "DISTRIBUTION.md", "scripts", "ffmpeg_src", "verify-source-archive.py",
+    "source-checksums.sha256", "source-git-locks.txt",
+    ...(product.libmpv ? ["libmpv"] : []),
+  ];
+  const bin = path.posix.join("bin", ...(product.libmpv ? ["libmpv"] : []), "linux", arch);
+  // Dependency builds receive only their inputs and the published outputs.
+  // Keep host Git metadata, .env, workspaces and unrelated files off the mount.
+  const bind = (name, readOnly) => [
+    "--volume", `${path.join(REPO_ROOT, name)}:/workspace/${name}${readOnly ? ":ro" : ""}`,
+  ];
   return [
-    "--mount",
-    `type=bind,source=${REPO_ROOT},target=/workspace`,
+    ...sources.flatMap((name) => bind(name, true)),
+    "--volume", `${binaries}:/workspace/${bin}`,
+    "--volume", `${stage}:/workspace/dist`,
     "--mount",
     `type=volume,source=${volumeName(arch, "work")},target=/build`,
     "--mount",
@@ -254,7 +268,8 @@ function envArgs(arch, jobs) {
     FFMPEG_REUSE_DEPS: "1",
     FFMPEG_FORCE_DISK: "1",
     FFMPEG_SRC_CACHE: "/workspace/src_cache",
-    WORK_ROOT: "/build",
+    WORK_ROOT: product.libmpv ? "/build/libmpv" : "/build",
+    DBUILD_PRODUCT: product.name,
   };
   return Object.entries(values).flatMap(([key, value]) => ["--env", `${key}=${value}`]);
 }
@@ -275,34 +290,51 @@ function runBuild(parsed) {
 
   const platform = PLATFORMS[arch];
   const image = imageName(arch);
-  const common = [
-    "run",
-    "--rm",
-    "--platform",
-    platform,
-    ...mountArgs(arch),
-    ...envArgs(arch, jobs),
-    image,
-  ];
+  const dist = path.join(REPO_ROOT, "dist");
+  fs.mkdirSync(dist, { recursive: true });
+  const lock = acquireTarget(REPO_ROOT, "linux", arch);
+  let stage;
+  try {
+    stage = fs.mkdtempSync(path.join(dist, ".linux-pack-"));
+    withArtifactStage("linux", lock.dir, (binaries, publish) => {
+      const common = [
+        "run",
+        "--rm",
+        "--platform",
+        platform,
+        ...mountArgs(arch, stage, binaries),
+        ...envArgs(arch, jobs),
+        image,
+      ];
 
-  const npmArgs = ["npm", "run", `build:linux:${arch}`];
-  if (parsed.useHardcoded) {
-    npmArgs.push("--", "--use-hardcoded");
+      const npmArgs = ["npm", "run", `build:linux:${arch}`];
+      if (parsed.useHardcoded) {
+        npmArgs.push("--", "--use-hardcoded");
+      }
+      console.log(`🔨 Building Linux ${arch} with ${jobs} job(s)...`);
+      runDocker([...common, ...npmArgs], `Linux ${arch} build`);
+
+      const name = product.archiveName("linux", arch);
+      const archive = path.join(stage, name);
+      const entry = fs.lstatSync(archive, { throwIfNoEntry: false });
+      if (!entry?.isFile() || entry.size === 0) {
+        fail(`Build completed but the host archive is missing or empty: ${archive}`);
+      }
+      console.log(`🧪 Running the Linux ${arch} smoke test...`);
+      verifySmoke(archive, () => runDocker(
+        [...common, "bash", product.smokeScript, "linux", arch],
+        `Linux ${arch} smoke test`,
+      ));
+      publish(archive, path.join(dist, name));
+      console.log(`📦 Host archive ready: dist/${name}`);
+    });
+  } finally {
+    try {
+      if (stage) fs.rmSync(stage, { recursive: true, force: true });
+    } finally {
+      lock.release();
+    }
   }
-  console.log(`🔨 Building Linux ${arch} with ${jobs} job(s)...`);
-  runDocker([...common, ...npmArgs], `Linux ${arch} build`);
-
-  console.log(`🧪 Running the Linux ${arch} smoke test...`);
-  runDocker(
-    [...common, "bash", "scripts/smoke-test.sh", "linux", arch],
-    `Linux ${arch} smoke test`,
-  );
-
-  const archive = path.join(REPO_ROOT, "dist", `ffmpeg_linux_${arch}.7z`);
-  if (!fs.existsSync(archive) || fs.statSync(archive).size === 0) {
-    fail(`Build completed but the host archive is missing or empty: ${archive}`);
-  }
-  console.log(`📦 Host archive ready: ${path.relative(REPO_ROOT, archive)}`);
 }
 
 function main() {
@@ -319,4 +351,9 @@ function main() {
   runBuild(parsed);
 }
 
-main();
+try {
+  main();
+} catch (error) {
+  console.error(`❌ ${error.message}`);
+  process.exitCode = 1;
+}

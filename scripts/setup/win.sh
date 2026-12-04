@@ -17,6 +17,7 @@ pacman -S --noconfirm --needed \
   automake \
   libtool \
   make \
+  patch \
   perl \
   p7zip \
   xz \
@@ -28,13 +29,16 @@ case "${MSYSTEM}" in
     pacman -S --noconfirm --needed \
       mingw-w64-clang-aarch64-toolchain \
       mingw-w64-clang-aarch64-cmake \
-      mingw-w64-clang-aarch64-nasm \
+      mingw-w64-clang-aarch64-meson \
+      mingw-w64-clang-aarch64-ninja \
       mingw-w64-clang-aarch64-pkgconf
     ;;
   *)
     pacman -S --noconfirm --needed \
       mingw-w64-x86_64-toolchain \
       mingw-w64-x86_64-cmake \
+      mingw-w64-x86_64-meson \
+      mingw-w64-x86_64-ninja \
       mingw-w64-x86_64-nasm \
       mingw-w64-x86_64-pkgconf
     ;;

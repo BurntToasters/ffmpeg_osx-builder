@@ -103,7 +103,16 @@ export LDFLAGS="-L${SOURCE}/lib"
 CMAKE_PLATFORM_ARGS=(-G "MSYS Makefiles")
 FFMPEG_PLATFORM_FLAGS=(--target-os=mingw32 --enable-d3d11va)
 
+# Refresh the runtime inventory even on a dependency prefix cache hit.
+source "${SCRIPT_DIR}/toolchain-notices.sh"
+collect_windows_toolchain_notices
+runtime_hash=$(for notice in "${COMPILED}/.product-notices"/MSYS2__*.txt; do sha256_file "${notice}" || exit 1; done | sha256_stdin)
+runtime_stamp="${SOURCE}/.windows-runtime-fingerprint"
+if [ ! -f "${runtime_stamp}" ] || [ "$(cat "${runtime_stamp}")" != "${runtime_hash}" ]; then
+  rm -f "${SOURCE}/.deps-fingerprint"
+fi
 build_or_reuse_deps
+printf '%s\n' "${runtime_hash}" > "${runtime_stamp}"
 build_ffmpeg
 install_artifacts
 SUCCESS=true

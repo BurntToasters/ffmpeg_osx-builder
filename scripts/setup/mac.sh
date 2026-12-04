@@ -16,7 +16,7 @@ if ! command -v brew >/dev/null 2>&1; then
   exit 1
 fi
 
-brew install autoconf automake libtool cmake nasm pkg-config sevenzip gperf python3
+brew install autoconf automake libtool cmake nasm pkg-config sevenzip gperf python3 meson ninja
 
 if [ "$(uname -m)" = "arm64" ]; then
   echo "Installing Rosetta (needed for npm run build:mac:x64)..."

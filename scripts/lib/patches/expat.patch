@@ -1,0 +1,138 @@
+Upstream: https://github.com/libexpat/libexpat/commit/caa656b196091ab0aaf9086c445b77e1c545331e
+Upstream: https://github.com/libexpat/libexpat/commit/accaab524822d6191bc2ddbeeb7f01e0a56c37fc
+Upstream: https://github.com/libexpat/libexpat/commit/307189a1aca41873aed81df4640a8f60874fc5e2
+Upstream: https://github.com/libexpat/libexpat/commit/37ab297fd1a32f6e22192ab881b24cb46b9abf82
+Upstream: https://github.com/libexpat/libexpat/commit/e5ba0c5160c7c6a8e6a827bf65add4fd2f97d94a
+Upstream: https://github.com/libexpat/libexpat/commit/71c726791f8970125d0b9ff3b678039242145b5c
+Upstream: https://github.com/libexpat/libexpat/commit/c30aaa27adb664881d8bb1175c3dcdafa9559265
+Upstream: https://github.com/libexpat/libexpat/commit/8c34d95953889670ac0e43e15a5e7f924e70bd2d
+
+--- a/lib/entities.h
++++ b/lib/entities.h
+@@ -56,0 +57 @@
++  bool insideCdata;
+--- a/lib/random_dev_urandom.c
++++ b/lib/random_dev_urandom.c
+@@ -49 +49 @@
+-  int success = false; /* full count bytes written? */
++  bool success = false; /* full count bytes written? */
+@@ -56,0 +57 @@
++  ssize_t bytesWrittenMore;
+@@ -63 +64 @@
+-    const ssize_t bytesWrittenMore = read(fd, currentTarget, bytesToWrite);
++    bytesWrittenMore = read(fd, currentTarget, bytesToWrite);
+@@ -70 +71 @@
+-  } while (! success && (errno == EINTR));
++  } while (! success && (bytesWrittenMore > 0 || errno == EINTR));
+--- a/lib/xmlparse.c
++++ b/lib/xmlparse.c
+@@ -385,0 +386,5 @@
++  // Indices into `defaultAtts` of entries that carry a value, so that
++  // storeAtts can skip valueless declarations (e.g. #IMPLIED).
++  // Capacity is `allocDefaultAtts`, same as for `defaultAtts`.
++  size_t nValueDefaultIndex;
++  size_t *valueDefaultIndex;
+@@ -4206,2 +4211,8 @@
+-      else if (! next) {
+-        parser->m_processor = cdataSectionProcessor;
++      if (! next) {
++        OPEN_INTERNAL_ENTITY *const openEntity = parser->m_openInternalEntities;
++        if (openEntity) {
++          openEntity->entity->insideCdata = true;
++          parser->m_processor = internalEntityProcessor;
++        } else {
++          parser->m_processor = cdataSectionProcessor;
++        }
+@@ -4511,3 +4522,4 @@
+-  for (size_t i = 0; i < nDefaultAtts; i++) {
+-    const DEFAULT_ATTRIBUTE *da = elementType->defaultAtts + i;
+-    if (! (da->id->name)[-1] && da->value) {
++  for (size_t i = 0; i < elementType->nValueDefaultIndex; i++) {
++    const DEFAULT_ATTRIBUTE *da
++        = elementType->defaultAtts + elementType->valueDefaultIndex[i];
++    if (! (da->id->name)[-1]) {
+@@ -7447,3 +7459,13 @@
+-      result = doContent(parser, openEntity->startTagLevel,
+-                         parser->m_internalEncoding, textStart, textEnd, &next,
+-                         XML_FALSE, XML_ACCOUNT_ENTITY_EXPANSION);
++      if (entity->insideCdata) {
++        const char *start = textStart;
++        result = doCdataSection(parser, parser->m_internalEncoding, &start,
++                                textEnd, &next, XML_FALSE,
++                                XML_ACCOUNT_ENTITY_EXPANSION);
++        if (start) { // i.e. CDATA end reached
++          entity->insideCdata = false;
++          triggerReenter(parser);
++        }
++      } else
++        result = doContent(parser, openEntity->startTagLevel,
++                           parser->m_internalEncoding, textStart, textEnd,
++                           &next, XML_FALSE, XML_ACCOUNT_ENTITY_EXPANSION);
+@@ -7453,0 +7476,3 @@
++
++    assert(next != NULL);
++
+@@ -7456 +7481 @@
+-    if (textEnd != next
++    if ((textEnd != next || entity->insideCdata)
+@@ -8045,2 +8070,3 @@
+-  const char *const entity_start = "&amp;";
+-  const char *const entity_end = ";";
++  const XML_Char entity_start[]
++      = {ASCII_AMP, ASCII_a, ASCII_m, ASCII_p, ASCII_SEMI, '\0'};
++  const XML_Char entity_end[] = {ASCII_SEMI, '\0'};
+@@ -8221,10 +8247,9 @@
+-  if (value || isId) {
+-    /* The handling of default attributes gets messed up if we have
+-       a default which duplicates a non-default. */
+-    NAMED *const nameFound
+-        = lookup(parser, &(type->defaultAttForName), attId->name, 0);
+-    if (nameFound)
+-      return 1;
+-    if (isId && ! type->idAtt && ! attId->xmlns)
+-      type->idAtt = attId;
+-  }
++
++  NAMED *const nameFound
++      = lookup(parser, &(type->defaultAttForName), attId->name, 0);
++  if (nameFound)
++    return 1;
++
++  if (isId && ! type->idAtt && ! attId->xmlns)
++    type->idAtt = attId;
++
+@@ -8246,0 +8272,9 @@
++    /* Grow the index list first: if the second allocation fails, the
++     * element type is left with its previous, still consistent capacity
++     * and defineAttribute() can be retried by the next declaration. */
++    size_t *const tempIndex
++        = REALLOC(parser, type->valueDefaultIndex, (count * sizeof(size_t)));
++    if (tempIndex == NULL)
++      return 0;
++    type->valueDefaultIndex = tempIndex;
++
+@@ -8250,0 +8285 @@
++    type->defaultAtts = temp;
+@@ -8252 +8286,0 @@
+-    type->defaultAtts = temp;
+@@ -8278,0 +8313,2 @@
++  if (value)
++    type->valueDefaultIndex[type->nValueDefaultIndex++] = type->nDefaultAtts;
+@@ -8593,0 +8630 @@
++    FREE(parser, e->valueDefaultIndex);
+@@ -8635,0 +8673 @@
++    FREE(parser, e->valueDefaultIndex);
+@@ -8734,0 +8773,5 @@
++      newE->valueDefaultIndex
++          = MALLOC(parser, oldE->nDefaultAtts * sizeof(size_t));
++      if (! newE->valueDefaultIndex) {
++        return 0;
++      }
+@@ -8737,0 +8781,2 @@
++        FREE(parser, newE->valueDefaultIndex);
++        newE->valueDefaultIndex = NULL;
+@@ -8744,0 +8790,4 @@
++    newE->nValueDefaultIndex = oldE->nValueDefaultIndex;
++    if (oldE->nValueDefaultIndex)
++      memcpy(newE->valueDefaultIndex, oldE->valueDefaultIndex,
++             oldE->nValueDefaultIndex * sizeof(size_t));
