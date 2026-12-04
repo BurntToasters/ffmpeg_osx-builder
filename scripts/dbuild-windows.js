@@ -13,6 +13,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { loadDbuildEnv } = require("./lib/dbuild-env");
+const product = require("./lib/product");
+const { acquireTarget } = require("./lib/target-lock");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const PRLCTL = process.env.DBUILD_PRLCTL || "prlctl";
@@ -316,7 +318,7 @@ const GUEST_PROBE_SCRIPT = [
   "Write-Output 'dbuild-guest-ok'",
 ].join("; ");
 
-async function waitForGuest(vm, timeoutMs = 90_000) {
+async function waitForGuest(vm, timeoutMs = product.libmpv ? 300_000 : 90_000) {
   const deadline = Date.now() + timeoutMs;
   let last = null;
   while (Date.now() < deadline) {
@@ -432,7 +434,7 @@ function Require-Command([string] $name) {
 }
 
 Require-Command 'node'
-Require-Command 'npm'
+Require-Command 'npm.cmd'
 Require-Command 'git'
 $nodeRaw = (& node '--version')
 if ($LASTEXITCODE -ne 0 -or $null -eq $nodeRaw) { throw 'Node.js could not execute' }
@@ -443,7 +445,7 @@ $nodeOk = ($nodeParts.Count -ge 3) -and (
   ($nodeParts[0] -eq 26 -and $nodeParts[1] -ge 13)
 )
 if (-not $nodeOk) { throw "Node.js ^24.22.1 || >=26.13.0 is required (found $($nodeRaw.Trim()))" }
-$npmRaw = (& npm '--version')
+$npmRaw = (& npm.cmd '--version')
 if ($LASTEXITCODE -ne 0 -or $null -eq $npmRaw) { throw 'npm could not execute' }
 $npmParts = $npmRaw.Trim().Split('.') | ForEach-Object { [int]($_ -replace '\D.*$', '') }
 $npmOk = ($npmParts.Count -ge 3) -and (
@@ -492,6 +494,8 @@ function Test-Msys([string] $system, [string] $compiler, [string] $prefix) {
   try {
     $check = 'set -e; test "$MSYSTEM" = ' + $system + '; command -v bash; command -v ' + $compiler + '; test -x ' + $prefix + '/bin/' + $compiler + '; command -v cmake; command -v make; command -v git; command -v curl; command -v perl; command -v tar; command -v python3 || command -v python; command -v pkg-config || command -v pkgconf; command -v autoconf; command -v automake; command -v libtoolize; command -v 7z || command -v 7zz || test -x /usr/lib/p7zip/7z.exe'
     if ($system -ne 'CLANGARM64') { $check += '; command -v nasm' }
+    $check += '; command -v patch'
+    ${product.libmpv ? "$check += '; command -v meson; command -v ninja'" : ""}
     & $bash '--login' '-c' $check
     if ($LASTEXITCODE -ne 0) { throw "MSYS2 $system toolchain check failed" }
     Write-Output ("msys-toolchain " + $system + " ok")
@@ -517,6 +521,8 @@ function runPreflight(options) {
     if (!/dbuild-shared-folder-ok/i.test(textOf(shared))) {
       throw new Error(`Shared folder check returned no success marker.\n${textOf(shared)}`);
     }
+    const processorCount = guestProcessorCount(options);
+    console.log("✅ Windows guest reports " + processorCount + " vCPU(s).");
     const tools = guestFileSync(options, toolCheckScript());
     if (!/dbuild-toolchain-ok/i.test(textOf(tools))) {
       throw new Error(`Guest toolchain check returned no success marker.\n${textOf(tools)}`);
@@ -525,9 +531,9 @@ function runPreflight(options) {
   });
 }
 
-function guestProcessorCount(vm) {
-  const result = guestSync(
-    vm,
+function guestProcessorCount(options) {
+  const result = guestFileSync(
+    options,
     [
       "$ErrorActionPreference = 'Stop'",
       "$count = [Environment]::ProcessorCount",
@@ -569,6 +575,8 @@ function createBundle(hostRun, head) {
   const bundle = path.join(hostRun, "repo.bundle");
   runChecked("git", ["bundle", "create", bundle, "HEAD"]);
   runChecked("git", ["bundle", "verify", bundle]);
+  const bundledHead = String(runChecked("git", ["bundle", "list-heads", bundle, "HEAD"]).stdout).trim();
+  if (bundledHead !== `${head} HEAD`) throw new Error("Host commit changed while creating the Windows bundle.");
   if (!fs.existsSync(bundle) || fs.statSync(bundle).size === 0) {
     throw new Error("git bundle create produced no bundle.");
   }
@@ -815,6 +823,7 @@ $env:MSYS2_BASH = $bash
 $env:CHERE_INVOKING = '1'
 $env:MSYS2_PATH_TYPE = 'minimal'
 $env:FFMPEG_BUILD_OS = 'win'
+$env:DBUILD_PRODUCT = '${product.name}'
 $env:FFMPEG_BUILD_ARCH = $arch
 $env:FFMPEG_REPO_DIR = $repo
 $env:FFMPEG_BUILD_JOBS = ${jobs}
@@ -837,12 +846,14 @@ try {
   try {
     $npmArgs = @('run', ${npmScript})
     if (${options.useHardcoded ? "$true" : "$false"}) { $npmArgs += @('--', '--use-hardcoded') }
-    & npm @npmArgs
+    & npm.cmd @npmArgs
     $buildExit = $LASTEXITCODE
     if ($buildExit -ne 0) {
       Write-Output "${target.label} npm build failed with exit $buildExit"
     } else {
-      $smokeScript = Join-Path $repo 'scripts\smoke-test.sh'
+      $archive = Join-Path $repo 'dist/${product.archiveName("win", target.arch)}'
+      $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+      $smokeScript = Join-Path $repo '${product.smokeScript}'
       $smokeMsys = (& $cygpath '-u' '--' $smokeScript | Out-String).Trim()
       if ($LASTEXITCODE -ne 0 -or -not $smokeMsys) { throw "Could not convert smoke-test path with cygpath" }
       & $bash '--login' $smokeMsys 'win' $arch
@@ -850,12 +861,12 @@ try {
       if ($smokeExit -ne 0) {
         Write-Output "${target.label} smoke test failed with exit $smokeExit"
       } else {
-        $archive = Join-Path $repo ('dist\ffmpeg_win_' + $arch + '.7z')
-        if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw "Missing expected archive: $archive" }
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant() -ne $digest) {
+          throw "Archive changed during smoke test: $archive"
+        }
         New-Item -ItemType Directory -Path (Split-Path -Parent $artifact) -Force | Out-Null
         Copy-Item -LiteralPath $archive -Destination $artifact -Force
         if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) { throw "Archive transfer did not produce: $artifact" }
-        Write-Output ("dbuild-artifact-ok " + $artifact)
         $exitCode = 0
       }
     }
@@ -868,6 +879,7 @@ try {
 } finally {
   if ($transcriptStarted) { Stop-Transcript | Out-Null }
 }
+if ($exitCode -eq 0) { Write-Output ("dbuild-artifact-sha256 " + $digest) }
 exit $exitCode
 `;
 }
@@ -913,7 +925,11 @@ async function runTarget(options, paths, target) {
         stdio: ["ignore", "pipe", "pipe"],
       });
 
-      child.stdout.on("data", (data) => logger.feed(data, false));
+      let stdoutTail = "";
+      child.stdout.on("data", (data) => {
+        stdoutTail = (stdoutTail + data.toString("utf8")).slice(-2048);
+        logger.feed(data, false);
+      });
       child.stderr.on("data", (data) => logger.feed(data, true));
       child.on("error", (error) => { spawnError = error; });
       child.on("close", (code, signal) => {
@@ -929,7 +945,12 @@ async function runTarget(options, paths, target) {
           });
           return;
         }
-        resolve({ target, ok: true });
+        const digest = /(?:^|[\r\n])dbuild-artifact-sha256 ([0-9a-f]{64})\s*$/.exec(stdoutTail);
+        if (!digest) {
+          resolve({ target, ok: false, error: new Error("Guest returned no verified archive digest.") });
+          return;
+        }
+        resolve({ target, ok: true, sha256: digest[1] });
       });
     });
   } finally {
@@ -946,7 +967,7 @@ function buildGuestPaths(options, hostRun, runId) {
   // source checkout and compilation work stay on the guest disk, while each
   // target receives its own persistent cache/work tree.
   const guestRun = winJoin(options.guestStage, runId);
-  const guestDbRoot = winJoin(options.guestWorkRoot, "work", "dbuild");
+  const guestDbRoot = winJoin(options.guestWorkRoot, "work", product.libmpv ? "dbuild-libmpv" : "dbuild");
   const guestSourceRoot = winJoin(options.guestWorkRoot, "source-cache");
   const guestReposRoot = winJoin(guestDbRoot, "repos");
   const guestSourceCachesRoot = winJoin(guestDbRoot, "src-cache");
@@ -967,7 +988,7 @@ function buildGuestPaths(options, hostRun, runId) {
       sourceCacheOwner: `${sourceCache}.dbuild-owner`,
       guestLog: winJoin(guestLogsRoot, `${target.label}-${runId}.guest.log`),
       hostLog: path.join(options.hostLogDir, `${target.label}.log`),
-      guestArtifact: winJoin(guestRun, "artifacts", `ffmpeg_win_${suffix}.7z`),
+      guestArtifact: winJoin(guestRun, "artifacts", product.archiveName("win", suffix)),
     };
   }
 
@@ -991,21 +1012,26 @@ function buildGuestPaths(options, hostRun, runId) {
   };
 }
 
-function copySuccessfulArtifacts(options, paths, results) {
+async function copySuccessfulArtifacts(options, paths, results) {
   const dist = path.join(REPO_ROOT, "dist");
   fs.mkdirSync(dist, { recursive: true });
 
   for (const result of results) {
     if (!result.ok) continue;
-    const archiveName = `ffmpeg_win_${result.target.arch}.7z`;
+    const archiveName = product.archiveName("win", result.target.arch);
     const source = path.join(paths.hostRun, "artifacts", archiveName);
     const destination = path.join(dist, archiveName);
     const partial = `${destination}.${path.basename(paths.hostRun)}.part`;
     try {
-      if (!fs.existsSync(source) || !fs.statSync(source).isFile() || fs.statSync(source).size === 0) {
+      const input = fs.lstatSync(source, { throwIfNoEntry: false });
+      if (!input?.isFile() || input.size === 0) {
         throw new Error(`shared-folder artifact is missing or empty: ${source}`);
       }
-      fs.copyFileSync(source, partial);
+      fs.copyFileSync(source, partial, fs.constants.COPYFILE_EXCL);
+      const hash = crypto.createHash("sha256");
+      for await (const chunk of fs.createReadStream(partial)) hash.update(chunk);
+      if (hash.digest("hex") !== result.sha256) throw new Error("Archive differs from the guest smoke-tested bytes.");
+
       fs.renameSync(partial, destination);
       console.log(`📦 Copied exact ${archiveName} to dist/.`);
       // This is an owned, per-run staging item.  Leave logs in place for
@@ -1025,6 +1051,7 @@ function writeWaveResult(options, results) {
   for (const result of results) {
     targets[result.target.label] = {
       success: result.ok,
+      sha256: result.ok ? result.sha256 : null,
       error: result.ok ? null : (result.error && result.error.message) || "Windows target failed",
     };
   }
@@ -1035,6 +1062,16 @@ function writeWaveResult(options, results) {
 }
 
 async function runWave(options) {
+  const locks = [];
+  try {
+    for (const target of TARGETS) locks.push(acquireTarget(REPO_ROOT, "win", target.arch));
+    return await buildWindowsTargets(options);
+  } finally {
+    for (const lock of locks) lock.release();
+  }
+}
+
+async function buildWindowsTargets(options) {
   const head = assertCleanCommittedHead();
   ensureHostDirectory(options.hostStage);
   ensureHostDirectory(options.hostLogDir);
@@ -1050,7 +1087,7 @@ async function runWave(options) {
     try {
       createBundle(hostRun, head);
       await withVm(options.vm, async () => {
-        const processorCount = guestProcessorCount(options.vm);
+        const processorCount = guestProcessorCount(options);
         const guestJobs = windowsJobs(options.jobs, processorCount);
         console.log(
           `🧮 Windows guest reports ${processorCount} vCPU(s); using ${guestJobs} job(s) per concurrent target (requested ${options.jobs}, cap ${Math.max(1, Math.floor(processorCount / 2))}).`,
@@ -1066,7 +1103,7 @@ async function runWave(options) {
           if (entry.status === "fulfilled") return entry.value;
           return { target: TARGETS[index], ok: false, error: entry.reason };
         });
-        copySuccessfulArtifacts(options, paths, results);
+        await copySuccessfulArtifacts(options, paths, results);
       });
     } catch (error) {
       waveError = error instanceof Error ? error : new Error(String(error));

@@ -7,10 +7,12 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { loadDbuildEnv } = require("./lib/dbuild-env");
+const product = require("./lib/product");
+const { acquireCoordinator, acquireTarget } = require("./lib/target-lock");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const DIST_DIR = path.join(REPO_ROOT, "dist");
-const DBUILD_ROOT = path.join(REPO_ROOT, "work", "dbuild");
+const DBUILD_ROOT = path.join(REPO_ROOT, "work", product.libmpv ? "dbuild-libmpv" : "dbuild");
 const LOG_DIR = path.join(DBUILD_ROOT, "logs");
 
 const WAVE_ONE = [
@@ -27,18 +29,9 @@ const WINDOWS_TARGETS = [
 
 const ALL_TARGETS = [...WAVE_ONE, ...WINDOWS_TARGETS];
 
-// These are the only outputs a dbuild run is allowed to remove. In
-// particular, do not remove bin/, work/, or dist/ as a whole: dependency
-// prefixes and source caches are deliberately persistent between runs.
-const OLD_OUTPUTS = [
-  "dist/ffmpeg_macOS_arm64.7z",
-  "dist/ffmpeg_macOS_x64.7z",
-  "dist/ffmpeg_linux_arm64.7z",
-  "dist/ffmpeg_linux_x64.7z",
-  "dist/ffmpeg_win_arm64.7z",
-  "dist/ffmpeg_win_x64.7z",
-  "dist/dbuild-report.json",
-];
+// Invalidate the old report when a new build starts. A successful pack
+// replaces its own archive after validation.
+const OLD_OUTPUTS = [`dist/${product.reportName}`];
 
 const PASSTHROUGH_ENV = [
   "DBUILD_WINDOWS_VM",
@@ -72,7 +65,7 @@ function parseArgs(argv) {
 }
 
 function printHelp() {
-  console.log("Usage: npm run dbuild [-- --use-hardcoded]");
+  console.log(`Usage: npm run ${product.libmpv ? "build:libmpv" : "dbuild"} [-- --use-hardcoded]`);
   console.log("Build all six native targets from an Apple Silicon macOS host.");
 }
 
@@ -108,6 +101,12 @@ function assertCleanWorktree() {
   const status = gitOutput(["status", "--porcelain=v1", "--untracked-files=all"]);
   if (status) {
     fail("dbuild requires a clean, committed worktree. Commit or stash all changes first.");
+  }
+  // The native recipes copy the vendor tree, including ignored build products.
+  const ignored = gitOutput(["ls-files", "--others", "--ignored", "--exclude-standard",
+    "--", "ffmpeg_src", ":(exclude,glob)**/.DS_Store"]);
+  if (ignored) {
+    fail(`Vendored FFmpeg contains ignored inputs outside the audited commit:\n${ignored}`);
   }
 }
 
@@ -179,6 +178,9 @@ function assertMacTools() {
     "gperf",
   ];
   const missing = required.filter((command) => !executableWorks(command));
+  if (product.libmpv) {
+    missing.push(...["meson", "ninja"].filter((command) => !executableWorks(command)));
+  }
   if (!executableWorks("glibtoolize") && !executableWorks("libtoolize")) {
     missing.push("glibtoolize/libtoolize");
   }
@@ -240,8 +242,7 @@ function buildJobs() {
 }
 
 function archiveName(target) {
-  const osName = target.os === "macos" ? "macOS" : target.os;
-  return `ffmpeg_${osName}_${target.arch}.7z`;
+  return product.archiveName(target.os, target.arch);
 }
 
 function archivePath(target) {
@@ -420,27 +421,15 @@ async function verifyArchive(target, startedAtMs) {
   if (!fileExists(absolutePath)) {
     fail(`Missing current-run archive ${relativePath(absolutePath)}.`);
   }
-  const stat = fs.statSync(absolutePath);
+  const stat = fs.lstatSync(absolutePath);
   if (!stat.isFile() || stat.size <= 0) {
     fail(`Invalid current-run archive ${relativePath(absolutePath)}.`);
   }
-  // Old archives are removed before a run. ctime is used rather than mtime so
-  // a transfer that preserves the producer's timestamp is still accepted.
+  // A transfer can preserve mtime; its replacement must have a current ctime.
   if (stat.ctimeMs + 1000 < startedAtMs) {
     fail(`Archive ${relativePath(absolutePath)} predates this dbuild run.`);
   }
   return { path: relativePath(absolutePath), sha256: await sha256File(absolutePath) };
-}
-
-async function runMacSmoke(target, environment) {
-  const scriptPath = path.join("scripts", "smoke-test.sh");
-  const result = await runLogged(
-    `${target.id}-smoke`,
-    "/bin/bash",
-    [scriptPath, target.os, target.arch],
-    { env: environment, logNames: [`${target.id}-smoke.log`] },
-  );
-  assertProcessSucceeded(result, `${target.id} smoke test`);
 }
 
 function markTargetFailure(state, error) {
@@ -456,31 +445,38 @@ async function runTarget(target, state, options) {
   state.started_at = new Date(startedAtMs).toISOString();
   state.status = "running";
   let failure = null;
+  let lock;
+  let receipt;
   try {
+    lock = acquireTarget(REPO_ROOT, target.os, target.arch);
+    const env = targetEnvironment(target, options.jobs, options.workBase, options.cacheBase);
+    env.FFMPEG_TARGET_LOCK_TOKEN = lock.token;
+    receipt = path.join(lock.dir, `.smoke-${crypto.randomUUID()}`);
+    env.FFMPEG_SMOKE_RECEIPT = receipt;
     const [command, argsTemplate] = buildCommand(target, options.useHardcoded);
     const args = argsTemplate.map((arg) => (arg === "__JOBS__" ? String(options.jobs) : arg));
     const result = await runLogged(
       target.id,
       command,
       args,
-      { env: targetEnvironment(target, options.jobs, options.workBase, options.cacheBase) },
+      { env },
     );
     assertProcessSucceeded(result, `${target.id} build`);
 
-    if (target.os === "macos") {
-      await runMacSmoke(target, targetEnvironment(target, options.jobs, options.workBase, options.cacheBase));
-    }
-    // Linux and Windows helpers run their smoke checks in the native guest.
-    state.smoke = "passed";
-  } catch (error) {
-    failure = error;
-  }
-  try {
+    const verified = fs.readFileSync(receipt, "utf8");
     const archive = await verifyArchive(target, startedAtMs);
+    if (archive.sha256 !== verified) fail(`Published archive differs from native smoke for ${target.id}.`);
+    state.smoke = "passed";
     state.archive = archive.path;
     state.sha256 = archive.sha256;
   } catch (error) {
-    failure ||= error;
+    failure = error;
+  } finally {
+    try {
+      if (receipt) fs.rmSync(receipt, { force: true });
+    } finally {
+      lock?.release();
+    }
   }
   if (failure) {
     markTargetFailure(state, failure);
@@ -585,12 +581,17 @@ async function runWindowsWave(states, options) {
           ? errorMessage(helperError)
           : "Windows helper returned no target result");
     state.smoke = helperTarget && helperTarget.success ? "passed" : "failed";
-    try {
-      const archive = await verifyArchive(target, startedAtMs);
-      state.archive = archive.path;
-      state.sha256 = archive.sha256;
-    } catch (error) {
-      failure ||= error;
+    if (!failure) {
+      try {
+        const archive = await verifyArchive(target, startedAtMs);
+        if (helperTarget?.success && archive.sha256 !== helperTarget.sha256) {
+          fail(`Published archive differs from the Windows guest result: ${archiveName(target)}.`);
+        }
+        state.archive = archive.path;
+        state.sha256 = archive.sha256;
+      } catch (error) {
+        failure ||= error;
+      }
     }
     if (failure) {
       markTargetFailure(state, failure);
@@ -642,9 +643,9 @@ function makeReport(startedAt, commit, version) {
 
 function writeReport(report) {
   fs.mkdirSync(DIST_DIR, { recursive: true });
-  const reportPath = path.join(DIST_DIR, "dbuild-report.json");
+  const reportPath = path.join(DIST_DIR, product.reportName);
   if (fileExists(reportPath) && !fs.lstatSync(reportPath).isFile()) {
-    fail("Refusing to overwrite non-file dist/dbuild-report.json.");
+    fail(`Refusing to overwrite non-file ${reportPath}.`);
   }
   const temporary = path.join(
     DIST_DIR,
@@ -675,6 +676,15 @@ async function main(argv = process.argv.slice(2)) {
     return 0;
   }
 
+  const lock = acquireCoordinator(REPO_ROOT);
+  try {
+    return await buildAll(options);
+  } finally {
+    lock.release();
+  }
+}
+
+async function buildAll(options) {
   const startedAtMs = Date.now();
   const startedAt = new Date(startedAtMs).toISOString();
   let commit = null;
@@ -696,6 +706,8 @@ async function main(argv = process.argv.slice(2)) {
     loadDbuildEnv(REPO_ROOT);
     assertMacArm64Host();
     assertCleanWorktree();
+    commit = currentCommit();
+    report.commit = commit;
     version = releaseVersion();
     report.version = version;
     assertSourceTree();
@@ -722,8 +734,7 @@ async function main(argv = process.argv.slice(2)) {
     runHelperPreflight("dbuild-linux.js", preflightEnvironment);
     runHelperPreflight("dbuild-windows.js", preflightEnvironment);
 
-    // Preserve prior artifacts when preflight fails. Once every host is
-    // ready, remove only known outputs so existence proves a current run.
+    // Preserve prior archives until their replacements pass packing.
     deleteKnownOutputs();
 
     console.log(`🚀 dbuild Wave 1 (${jobs} jobs per target): ${WAVE_ONE.map((target) => target.id).join(", ")}`);
@@ -738,6 +749,16 @@ async function main(argv = process.argv.slice(2)) {
         failure = new Error("Windows wave failed.");
       }
     }
+    if (!failure) {
+      assertCleanWorktree();
+      if (currentCommit() !== commit) fail("Source commit changed during dbuild.");
+      for (const target of ALL_TARGETS) {
+        const { sha256 } = await verifyArchive(target, startedAtMs);
+        if (sha256 !== report.targets[target.id].sha256) {
+          fail(`Archive changed after smoke verification: ${archiveName(target)}.`);
+        }
+      }
+    }
   } catch (error) {
     failure = error instanceof Error ? error : new Error(errorMessage(error));
   } finally {
@@ -749,7 +770,7 @@ async function main(argv = process.argv.slice(2)) {
     try {
       writeReport(report);
     } catch (error) {
-      console.error(`❌ Unable to write dist/dbuild-report.json: ${errorMessage(error)}`);
+      console.error(`❌ Unable to write dist/${product.reportName}: ${errorMessage(error)}`);
       if (!failure) {
         failure = error;
       }

@@ -1,0 +1,15 @@
+Upstream: https://gitlab.freedesktop.org/fontconfig/fontconfig/-/commit/cff25b10e2ff9286d9c854093d4593c22ebd3baa
+Upstream: https://gitlab.freedesktop.org/fontconfig/fontconfig/-/commit/610cbdd43f27573be458f13d076ef01eb6d3b6e0
+
+--- a/src/fccharset.c
++++ b/src/fccharset.c
+@@ -179,0 +180 @@
++	uintptr_t old_leaves = (uintptr_t) leaves;
+@@ -181 +181,0 @@
+-	ptrdiff_t distance;
+@@ -202 +201,0 @@
+-	distance = (char *) new_leaves - (char *) leaves;
+@@ -204 +203,2 @@
+-	    new_leaves[i] -= distance;
++	    FcCharLeaf *item = FcOffsetToPtr (old_leaves, new_leaves[i], FcCharLeaf);
++	    new_leaves[i] = FcPtrToOffset (new_leaves, item);

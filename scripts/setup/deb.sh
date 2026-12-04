@@ -45,6 +45,8 @@ ${SUDO} apt-get install -y \
   perl \
   gperf \
   meson \
+  libasound2-dev \
+  libssl-dev \
   ninja-build \
   p7zip-full
 

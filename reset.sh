@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# reset.sh - Remove cache, output, workspaces, and eject a macOS ramdisk.
+# reset.sh - Remove cache, output and disk workspaces.
 #
 set -euo pipefail
 REPO_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -16,14 +16,5 @@ for directory in src_cache bin work dist; do
     rm -rf "${REPO_DIR}/${directory}"
   fi
 done
-
-if command -v df >/dev/null 2>&1; then
-  for mount in /Volumes/tempdisk /Volumes/tempdisk-arm64 /Volumes/tempdisk-x64; do
-    if df | grep -q "${mount}"; then
-      echo "⏏ Ejecting ${mount}..."
-      diskutil eject "${mount}" || true
-    fi
-  done
-fi
 
 echo "✨ Repository reset complete!"
