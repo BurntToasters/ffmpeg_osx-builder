@@ -81,6 +81,9 @@ else
   FFMPEG_PLATFORM_FLAGS=(--target-os=darwin --enable-videotoolbox --enable-neon)
 fi
 
+# FreeType 2.15 auto-detects Apple's optional HVF font library on newer SDKs.
+# Its configure script has no --without-hvf and otherwise exports -lhvf to FFmpeg.
+export ac_cv_header_hvf_Scaler_h=no
 build_or_reuse_deps
 build_ffmpeg
 install_artifacts
