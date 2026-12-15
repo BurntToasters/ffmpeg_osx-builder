@@ -16,6 +16,9 @@ LEGAL_BLOCK = re.compile(rb"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/", re.S)
 LINE_COMMENTS = re.compile(rb"(?:^[ \t]*//[^\r\n]*(?:\r?\n|$))+", re.M)
 ASM_COMMENTS = re.compile(rb"(?:^[ \t]*(?:;|@|#)[^\r\n]*(?:\r?\n|$))+", re.M)
 PERMISSION = re.compile(rb"permission is hereby|redistribution and use|permission to use|redistributions in binary|acknowledg.{0,20}documentation", re.I)
+FREETYPE_NOTICES = {"docs/ftl.txt", "docs/gplv2.txt", "src/bdf/readme", "src/pcf/readme"}
+# Some inputs ship their license in source headers rather than a separate file.
+HEADER_LICENSES = {"libdrm", "nv-codec-headers", "AMF-headers"}
 IJG = {
     "jfdctfst.c": "ead72c605ae80a82034ed59f84f41c7b501968798c9f0b4b39161c31a0c01deb",
     "jfdctint_template.c": "09920f49711889af8d0ae166c57b22b9451985e619ae887c72fae22df105bd99",
@@ -54,13 +57,12 @@ def record(output, component, identity, directory):
             rel = p.relative_to(root)
             named = NAME.match(name)
             license_dir = any(part.lower() in {"licenses", "licences"} for part in rel.parts[:-1])
-            freetype_terms = component == "freetype" and rel.as_posix().lower() in {"docs/ftl.txt", "docs/gplv2.txt"}
-            # Some upstream grants appear only in source headers.
+            freetype_terms = component == "freetype" and rel.as_posix().lower() in FREETYPE_NOTICES
+            # Individual files can carry additional grants even with a package license.
             suffix = p.suffix.lower()
-            asm = component == "ffmpeg" and suffix in {".s", ".asm", ".inc"}
-            inline = asm or (component in {"ffmpeg", "libdrm", "nv-codec-headers", "AMF-headers"}
-                             and suffix in {".c", ".h", ".cpp", ".cc"})
-            if p.suffix.lower() in {".c", ".h", ".py", ".sh", ".pl", ".js"} and not inline:
+            asm = suffix in {".s", ".asm", ".inc"}
+            inline = asm or suffix in {".c", ".h", ".cpp", ".cc", ".hpp", ".hh", ".m", ".mm"}
+            if suffix in {".py", ".sh", ".pl", ".js"}:
                 continue
             if not (named or license_dir or freetype_terms or inline) or p.is_symlink() or not p.is_file():
                 continue
@@ -74,7 +76,7 @@ def record(output, component, identity, directory):
                     if b"copyright" not in v.lower() or not PERMISSION.search(v):
                         continue
                     documents.setdefault(decode(v), set()).add(rel.as_posix())
-                    has_terms = True
+                    has_terms |= component in HEADER_LICENSES
             else:
                 raw = p.read_bytes()
                 if b"\0" in raw or not raw.strip():
@@ -99,7 +101,7 @@ def record(output, component, identity, directory):
                 raise ValueError("IJG-CHANGES.txt must identify each changed IJG source and its SHA-256")
             parts.append(note)
         else:
-            parts.append("The three IJG files named in FFmpeg LICENSE.md match FFmpeg n9.0.2.")
+            parts.append("The three IJG files named in FFmpeg LICENSE.md match upstream FFmpeg n9.1.")
     for text, paths in sorted(documents.items(), key=lambda item: min(item[1])):
         parts.extend(["Files: " + ", ".join(sorted(paths)), text.rstrip() + "\n"])
     key = component.replace("/", "__")

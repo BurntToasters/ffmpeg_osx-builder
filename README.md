@@ -2,12 +2,12 @@
 
 Native, production-grade scripts that compile **static-dep** FFmpeg binaries (`ffmpeg` and `ffprobe`) for macOS, Linux, and Windows. An npm CLI is the command surface; each target still builds on that OS/arch.
 
-Each `ffmpeg_<os>_<arch>.7z` contains the two programs, `COPYING.GPLv2`, `DISTRIBUTION.md` and `THIRD-PARTY-NOTICES.txt` at its root.
+Each `ffmpeg_<os>_<arch>.7z` contains the two programs, `COPYING.GPLv2`, `DISTRIBUTION.md` and `THIRD-PARTY-NOTICES.txt` at its root. See the [dependency versions and licenses](DISTRIBUTION.md#default-ffmpeg-91-build-inputs) and [source distribution checklist](#before-publishing).
 
 ## Prerequisites
 
 1. **Node.js 26.13.0 LTS** (supports `^24.22.1 || >=26.13.0`, npm `>=12.2.1`)
-2. **Vendored FFmpeg** in `./ffmpeg_src` (this repo already vendors 9.0.2)
+2. **FFmpeg 9.1** source included in [`ffmpeg_src/`](ffmpeg_src/) from [upstream n9.1](https://github.com/FFmpeg/FFmpeg/tree/n9.1)
 3. Platform bootstrap, then `npm run setup:*` for the rest of the host toolchain:
 
 ```bash
@@ -44,7 +44,7 @@ npm run reset                 # src_cache, bin, work, dist
 
 On an Apple Silicon Mac, `npm run dbuild` builds all six targets locally. It
 runs both macOS and both Docker Linux targets concurrently, then runs Windows
-arm64 and x64 concurrently in the Parallels `Debug-Win` VM. The command needs
+arm64 and x64 concurrently in the Parallels VM selected by `DBUILD_WINDOWS_VM` (default `Debug-Win`). The command needs
 a clean committed worktree, Docker Desktop, Rosetta, Parallels shared folders,
 and the platform setup tools. Use `DBUILD_JOBS_PER_TARGET` to override the
 automatically bounded compile threads. Results and checksums are written to
@@ -117,19 +117,37 @@ The original `./build_arm64.sh` and `./build_x86_64.sh` wrappers still work.
 
 ## Branching and releases
 
-Work on `development`. Release archives are built locally with `npm run dbuild`, which builds and smoke-tests all six targets and writes `dist/dbuild-report.json`. When every target passes, merge to `main` and create a **draft** GitHub Release tagged `v<FFmpeg version>` (currently `v9.0.2`) with the six 7z files and [`CHANGELOG.md`](CHANGELOG.md) as the notes:
+Commit the release changes on `development`. Start from a clean worktree. Keep dependency caches in `src_cache/`. Ignored build products inside `ffmpeg_src/` block the build because the native recipes copy that directory.
+
+Build and smoke-test all six targets, then verify the archive hashes offline.
+
+```bash
+npm run dbuild
+python3 scripts/draft-release.py --validate-only
+```
+
+Check that `dist/dbuild-report.json` names the tested commit and version `9.1`. Each target must show `status: success` and `smoke: passed`. After validation passes, merge to `main` and create a **draft** GitHub Release tagged `v9.1` with the six 7z archives and [`CHANGELOG.md`](CHANGELOG.md) as the notes.
 
 ```bash
 python3 scripts/draft-release.py
 ```
 
-The default draft command checks the six FFmpeg archive hashes against the successful build report and targets its exact commit. Review the draft, then publish it by hand.
+The draft command checks the archive hashes and targets the exact commit in the successful report. It uploads the six binary archives. **Complete the [source distribution checklist](#before-publishing) before publishing the draft by hand.**
 
 For the separate libmpv release, validate the successful dist/libmpv-report.json and all six archive hashes offline, then create or update the libmpv-<version> draft with the exact report attached. Run python3 scripts/draft-release.py --libmpv --validate-only before python3 scripts/draft-release.py --libmpv.
 
 Release numbers follow the vendored FFmpeg tree in `ffmpeg_src/RELEASE`. Keep `package.json` `version` and the changelog heading on the same number when you rebase FFmpeg.
 
 GitHub Actions CI is shelved because local builds are faster and cheaper. `.github/workflows/release.yml` is kept for reference, but every job is disabled, so a manual dispatch builds nothing.
+
+### Before publishing
+
+1. **Prepare the corresponding source.** Start with the exact commit in `dist/dbuild-report.json`. GitHub's automatic source archives include FFmpeg and the builder. They omit the external dependency sources downloaded during compilation.
+2. **Cover all six targets.** Use each archive's `THIRD-PARTY-NOTICES.txt` to identify source inputs, submodules and runtime packages. Include the actual incorporated sources, headers, patches, configuration and scripts needed to compile, install and relink the programs. Document modified files and dates. Check the applicable exceptions for system libraries and compiler runtimes.
+3. **Verify each archive.** Extract it into a separate directory. Run `python3 scripts/source-provenance.py verify EXTRACTED_ARCHIVE BUILDER_SOURCE`. This checks the packaged binaries, notices, FFmpeg tree and recorded recipes. Separately compare the dependency sources with [tarball checksums](source-checksums.sha256), [Git revisions](source-git-locks.txt) and each target's recorded inputs. Check for package-specific credits and patent notices.
+4. **Attach the complete source to the draft.** Give recipients equivalent download access alongside the binaries. Identify the source asset in the release notes and verify the download and its contents. The draft script and `--validate-only` do not assemble or check this source delivery.
+
+Follow the same source review for libmpv using its own report and dependency set. See [distribution notes](DISTRIBUTION.md#corresponding-source-and-redistribution) for library replacement and relinking requirements.
 
 ## How it works
 
@@ -181,6 +199,10 @@ ldd bin/linux/x64/ffmpeg
 dumpbin /dependents bin\win\x64\ffmpeg.exe
 ```
 
-## License
+## Licenses and credits
 
-The build scripts in this repository are licensed under GPL-2.0-or-later; see [`LICENSE`](LICENSE). `ffmpeg_src/` is the unmodified FFmpeg source tree and keeps its own license files. The FFmpeg command-line programs are built with GPL features. The libmpv product uses a separate configuration. Each product archive includes its core license text, binary-bound third-party notices and [distribution notes](DISTRIBUTION.md). The [original release notes](SOURCE_RELEASE_NOTES_9.0.2.md) identify the dependency versions and patches used in the published 9.0.2 binaries.
+The [build scripts](LICENSE) use GPL-2.0-or-later. The [vendored FFmpeg source](ffmpeg_src/LICENSE.md) retains its upstream licenses. The CLI recipe enables GPL components including x264, x265 and vid.stab. FFmpeg licenses this configuration under [GPL version 2 or later](ffmpeg_src/COPYING.GPLv2). The [libmpv playback library](DISTRIBUTION.md#separate-libmpv-playback-library) uses a separate configuration.
+
+The CLI uses [LAME](https://lame.sourceforge.io/) for MP3 encoding and the GPL option for [FreeType](https://freetype.org/license.html). This software is based in part on the work of the Independent JPEG Group. FFmpeg is a trademark of Fabrice Bellard.
+
+Keep the license texts, credits, disclaimers and patent notices with each archive. Consult the [distribution notes](DISTRIBUTION.md) and [FFmpeg's legal guidance](https://ffmpeg.org/legal.html) before redistribution. The [9.0.2 release notes](SOURCE_RELEASE_NOTES_9.0.2.md) describe only the historical binaries.

@@ -1,5 +1,21 @@
 # Changelog <!-- Version # Below follows ffmpeg version release-->
 
+## 9.1
+
+- Updated the vendored FFmpeg source from 9.0.2 to [upstream n9.1](https://github.com/FFmpeg/FFmpeg/tree/n9.1).
+- FFmpeg 9.1 improves the native AAC encoder, adds H.264 data partitioning support and handles JPEG Multi-Picture Format files.
+- FFmpeg removed the `asf_o` demuxer. See the [upstream changelog](https://github.com/FFmpeg/FFmpeg/blob/n9.1/Changelog) for more changes.
+- Fixed a `dbuild` check that could reject a clean checkout when `src_cache/` contained Git repositories. Ignored build products inside `ffmpeg_src/` still block the build.
+- Expanded the archive notices to include FreeType driver credits and file-specific license terms from the dependency sources.
+
+### FFmpeg 9.1 source and licenses
+
+`ffmpeg` and `ffprobe` use FFmpeg's **GPL-2.0-or-later** configuration with x264, x265 and vid.stab. The build uses FreeType under its GPL option and [LAME](https://lame.sourceforge.io/) for MP3 encoding. This software is based in part on the work of the Independent JPEG Group.
+
+Keep `COPYING.GPLv2`, `DISTRIBUTION.md` and `THIRD-PARTY-NOTICES.txt` with the programs. They contain the license, dependency guide, per-target credits, disclaimers and patent notices. The software comes without warranty. Each component retains its own terms.
+
+The builder source contains [FFmpeg n9.1 at `74e4393`](https://github.com/FFmpeg/FFmpeg/commit/74e4393595cf2b5857f0da925c4e0dd74ea306e5), the build scripts, dependency locks and patches. GitHub's automatic source downloads omit the external dependency trees. For redistribution, preserve the complete corresponding source alongside the binaries, including the incorporated libraries and all changes needed to rebuild them. The component table below applies only to **9.0.2**.
+
 ## 9.0.2
 
 - Cross-platform native builder for static-dep `ffmpeg` and `ffprobe` on macOS, Linux, and Windows (x64 and arm64).
@@ -19,11 +35,11 @@
 - VAAPI on Linux (`h264_vaapi`, `hevc_vaapi`, `av1_vaapi`, `vaapi` hwaccel) through libva 2.20.0, loaded at runtime by Implib.so stubs, so the binary still starts without libva installed. Media Foundation encoders (`h264_mf`, `hevc_mf`, `av1_mf`) on Windows x64 and arm64.
 - Windows x64 MINGW64/GCC builds compile libvpl 2.17.0 again: its MSVC-only `wcscpy_s`/`wcscat_s` fallbacks no longer break `<windows.h>`.
 
-## License and source
+### License and source for 9.0.2
 
-The `ffmpeg` and `ffprobe` programs in the release archives are built with `--enable-gpl`, without `--enable-nonfree` and without `--enable-version3`. They are distributed under **GPL-2.0-or-later**. This repository is the build recipe for them: the scripts, configure flags, dependency pins and build-time patches. The exact FFmpeg source is the vendored `ffmpeg_src/` tree, which is unmodified FFmpeg n9.0.2 and is also published at [BurntToasters/ffmpeg-static-builds](https://github.com/BurntToasters/ffmpeg-static-builds/releases/tag/ffmpeg-v9.0.2). [`SOURCE_RELEASE_NOTES_9.0.2.md`](SOURCE_RELEASE_NOTES_9.0.2.md) lists every dependency source and patch.
+The 9.0.2 programs used FFmpeg's **GPL-2.0-or-later** configuration. The [historical FFmpeg source](https://github.com/BurntToasters/ffmpeg-static-builds/releases/tag/ffmpeg-v9.0.2) and [9.0.2 build notes](https://github.com/BurntToasters/ffmpeg_osx-builder/blob/d185681ac01d263c3037904cbcf5cb9b5c2883a7/SOURCE_RELEASE_NOTES_9.0.2.md) identify the upstream tree, dependency versions and build changes for those binaries.
 
-## Linked components
+### Linked components for 9.0.2
 
 This table records the pins used for the original 9.0.2 release. Current builds use the versions in `scripts/lib/versions.sh` and the backports in `scripts/lib/patches/`.
 
