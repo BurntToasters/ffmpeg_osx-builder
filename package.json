@@ -1,6 +1,6 @@
 {
   "name": "ffmpeg-osx-builder",
-  "version": "9.0.2",
+  "version": "9.1",
   "private": true,
   "description": "Native static-dep FFmpeg builder for macOS, Linux, and Windows",
   "license": "GPL-2.0-or-later",

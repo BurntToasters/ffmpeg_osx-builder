@@ -103,8 +103,9 @@ function assertCleanWorktree() {
     fail("dbuild requires a clean, committed worktree. Commit or stash all changes first.");
   }
   // The native recipes copy the vendor tree, including ignored build products.
+  // Scope both pathspecs to ffmpeg_src so Git skips nested repos in src_cache.
   const ignored = gitOutput(["ls-files", "--others", "--ignored", "--exclude-standard",
-    "--", "ffmpeg_src", ":(exclude,glob)**/.DS_Store"]);
+    "--", "ffmpeg_src", ":(exclude,glob)ffmpeg_src/**/.DS_Store"]);
   if (ignored) {
     fail(`Vendored FFmpeg contains ignored inputs outside the audited commit:\n${ignored}`);
   }

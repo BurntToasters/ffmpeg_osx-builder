@@ -10,6 +10,39 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent
 VALIDATOR = ROOT / "verify-source-archive.py"
+NOTICES = ROOT / "scripts" / "source-notices.py"
+
+
+class SourceNoticeTests(unittest.TestCase):
+    def test_file_specific_notices_supplement_package_license(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            source = root / "source"
+            files = {
+                "LICENSE.TXT": "Package terms",
+                "src/bdf/README": "BDF notice",
+                "src/pcf/README": "PCF notice",
+                "src/base/fthash.c": "/* Copyright holder. Permission is hereby granted. */",
+            }
+            for name, text in files.items():
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            subprocess.run(["python3", str(NOTICES), "record", str(root), "freetype",
+                            "fixture", str(source)], check=True)
+            result = (root / "freetype.txt").read_text()
+            for name, text in files.items():
+                self.assertIn(name, result)
+                self.assertIn(text, result)
+
+    def test_unrelated_header_cannot_replace_missing_package_terms(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "example.h").write_text("/* Copyright holder. Permission is hereby granted. */")
+            result = subprocess.run(["python3", str(NOTICES), "record", str(root), "opus",
+                                     "fixture", str(root)], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("no upstream license", result.stderr)
 
 
 def create_archive(path: pathlib.Path, members: list[tuple[str, bytes | None, str | None]]) -> None:
