@@ -13,6 +13,39 @@ VALIDATOR = ROOT / "verify-source-archive.py"
 NOTICES = ROOT / "scripts" / "source-notices.py"
 
 
+class OpenJpegMetadataTests(unittest.TestCase):
+    def test_windows_pthread_fix_preserves_the_cached_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pc = pathlib.Path(tmp) / "sw/lib/pkgconfig/libopenjp2.pc"
+            pc.parent.mkdir(parents=True)
+            for platform, flags, expected in (
+                ("win", "-lm -l-lpthread -lz", "-lm -lpthread -lz"),
+                ("win", "-lpthread", "-lpthread"),
+                ("win", "-l-lpthread_extra", "-l-lpthread_extra"),
+                ("linux", "-l-lpthread", "-l-lpthread"),
+            ):
+                with self.subTest(platform=platform, flags=flags):
+                    original = f"Libs.private: {flags}\nCflags.private: -DOPJ_STATIC\n"
+                    pc.write_text(original)
+                    result = subprocess.check_output(
+                        ["bash", "-euc", """
+                        source scripts/lib/ffmpeg.sh
+                        TARGET_OS=$1 SOURCE=$2/sw COMPILED=$2/compile
+                        PKG_CONFIG_PATH=$SOURCE/lib/pkgconfig
+                        prepare_openjpeg_pkg_config
+                        printf '%s' "$PKG_CONFIG_PATH"
+                        """, "test", platform, tmp],
+                        cwd=ROOT, text=True,
+                    )
+                    self.assertEqual(pc.read_text(), original)
+                    if flags == expected:
+                        self.assertEqual(result, str(pc.parent))
+                    else:
+                        override = pathlib.Path(tmp) / "compile/ffmpeg-pkgconfig"
+                        self.assertEqual(result, f"{override}:{pc.parent}")
+                        self.assertEqual((override / pc.name).read_text(), original.replace(flags, expected))
+
+
 class SourceNoticeTests(unittest.TestCase):
     def test_file_specific_notices_supplement_package_license(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
