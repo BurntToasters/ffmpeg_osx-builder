@@ -372,7 +372,8 @@ function packOne(targetOs, arch, directory, publish) {
     for (const source of notices) {
       fs.copyFileSync(path.join(REPO_ROOT, source), path.join(noticeDir, path.basename(source)));
     }
-    const archiveOptions = product.libmpv ? ["-mf=off"] : [];
+    // Native 7-Zip can select an ARM64 filter that MSYS2 p7zip cannot extract.
+    const archiveOptions = product.libmpv || (targetOs === "win" && arch === "arm64") ? ["-mf=off"] : [];
     const operations = [
       [directory, ["a", "-t7z", "-mx=9", ...archiveOptions, candidate, ...names]],
       [noticeDir, ["a", "-t7z", "-mx=9", ...archiveOptions, candidate, ...notices.map((file) => path.basename(file))]],
